@@ -28,18 +28,36 @@ import torch.nn.functional as F
 
 ITEM_EMB_DIM = 64
 VIBE_DIM = 384
-NUM_CRITERIA = 7
 ENTITY_BUCKETS = 2048  # Размер хэш-таблицы для режиссеров, операторов, актеров и жанров
 
 CRITERIA_ORDER = [
-    "setting",
-    "acting",
-    "directing",
-    "cinematography",
     "script",
+    "plot_twist",
+    "dialogues",
+    "ending",
+    "depth",
+    "originality",
+    "cinematography",
+    "visual_style",
+    "vfx",
+    "costumes_decor",
     "soundtrack",
+    "sound_design",
+    "acting",
+    "characters",
+    "antagonist",
+    "chemistry",
+    "directing",
+    "setting",
+    "atmosphere",
     "pacing",
+    "tension",
+    "humor",
+    "emotional",
+    "realism",
 ]
+NUM_CRITERIA = len(CRITERIA_ORDER)
+NUM_NUMERIC_FEATS = 4 + NUM_CRITERIA
 
 
 def hash_entity(prefix: str, name: str) -> int:
@@ -53,8 +71,8 @@ class MovieTower(nn.Module):
     def __init__(self, emb_dim: int = ITEM_EMB_DIM) -> None:
         super().__init__()
         self.entity_emb = nn.Embedding(ENTITY_BUCKETS, 32, padding_idx=0)
-        # Вход: 384 (vibe) + 11 (числовые фичи: год, длительность, imdb, kp + 7 критериев) + 32 (средний эмбеддинг персон/жанров)
-        in_dim = VIBE_DIM + 11 + 32
+        # Вход: 384 (vibe) + NUM_NUMERIC_FEATS (год, длительность, imdb, kp + 24 критерия) + 32 (средний эмбеддинг персон/жанров)
+        in_dim = VIBE_DIM + NUM_NUMERIC_FEATS + 32
         self.net = nn.Sequential(
             nn.Linear(in_dim, 192),
             nn.LayerNorm(192),

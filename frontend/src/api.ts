@@ -83,6 +83,7 @@ export const api = {
       status: 'watched' | 'watchlist' | 'not_watched'
       quick_verdict?: 'like' | 'dislike' | null
       score?: number | null
+      clear_score?: boolean
       liked_criteria?: string[]
       disliked_criteria?: string[]
     }
@@ -90,6 +91,11 @@ export const api = {
     request<RateMovieResponse>(`/api/movies/${movieId}/rate`, {
       method: 'POST',
       body: JSON.stringify(payload),
+    }),
+
+  deleteRating: (movieId: number) =>
+    request<{ status: string; movie_id: number }>(`/api/movies/${movieId}/rate`, {
+      method: 'DELETE',
     }),
 
   getPersonalRecommendations: (params: {

@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react'
 import { Bookmark, Check, Sparkles, SlidersHorizontal } from 'lucide-react'
 import { api } from '../api'
+import { EditRatingModal } from '../components/EditRatingModal'
 import { MoviePosterArt } from '../components/MoviePosterArt'
-import type { RecommendationItem } from '../types'
+import type { Movie, RecommendationItem } from '../types'
 
 const VIBE_PRESETS = [
   'осенний, мрачный детектив',
@@ -21,6 +22,7 @@ export function DiscoverPage() {
   const [items, setItems] = useState<RecommendationItem[]>([])
   const [loading, setLoading] = useState(true)
   const [actionedIds, setActionedIds] = useState<Record<number, string>>({})
+  const [ratingMovie, setRatingMovie] = useState<Movie | null>(null)
 
   const fetchRecs = async (customQuery = query) => {
     setLoading(true)
@@ -205,11 +207,11 @@ export function DiscoverPage() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => void quickMark(item.movie.id, 'watched')}
+                      onClick={() => setRatingMovie(item.movie)}
                       className="py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-semibold flex items-center justify-center gap-1"
                     >
                       <Check className="w-3.5 h-3.5" />
-                      Уже видел
+                      Оценить
                     </button>
                   </div>
                 )}
@@ -217,6 +219,23 @@ export function DiscoverPage() {
             )
           })}
         </div>
+      )}
+
+      {ratingMovie && (
+        <EditRatingModal
+          movie={ratingMovie}
+          onSaved={(rating) => {
+            setActionedIds((prev) => ({
+              ...prev,
+              [ratingMovie.id]:
+                rating.score != null
+                  ? `Оценено: ${rating.score}/10`
+                  : 'Оценка сохранена',
+            }))
+            setRatingMovie(null)
+          }}
+          onClose={() => setRatingMovie(null)}
+        />
       )}
     </div>
   )

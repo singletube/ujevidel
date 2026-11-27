@@ -4,7 +4,13 @@ from httpx import ASGITransport, AsyncClient
 
 from app.database import engine, init_db
 from app.main import app
-from ml.models.two_tower import ITEM_EMB_DIM, MovieTwoTowerNet, VIBE_DIM
+from ml.models.two_tower import (
+    ITEM_EMB_DIM,
+    NUM_CRITERIA,
+    NUM_NUMERIC_FEATS,
+    MovieTwoTowerNet,
+    VIBE_DIM,
+)
 from scripts.seed_movies import seed
 
 
@@ -41,12 +47,12 @@ def test_two_tower_forward_pass():
     model = MovieTwoTowerNet(emb_dim=ITEM_EMB_DIM)
     B, H = 2, 4
     vibe = torch.randn(B, VIBE_DIM)
-    num = torch.randn(B, 11)
+    num = torch.randn(B, NUM_NUMERIC_FEATS)
     ent = torch.randint(0, 100, (B, 24))
 
     h_emb = torch.randn(B, H, ITEM_EMB_DIM)
     h_sig = torch.rand(B, H, 1) * 2 - 1
-    h_crit = torch.zeros(B, H, 7)
+    h_crit = torch.zeros(B, H, NUM_CRITERIA)
     h_mask = torch.ones(B, H)
 
     probs = model(vibe, num, ent, h_emb, h_sig, h_crit, h_mask)
@@ -71,6 +77,7 @@ async def test_full_user_flow_vibe_and_team():
         assert len(deck) >= 10
         first_movie = deck[0]
         second_movie = deck[1]
+        assert first_movie["poster_url"] and "st.kp.yandex.net" in first_movie["poster_url"]
 
         # 2. Ставим 10/10 -> ожидаем ask_criteria_feedback == "positive"
         r1 = await client.post(
@@ -81,18 +88,34 @@ async def test_full_user_flow_vibe_and_team():
         assert r1.status_code == 200
         assert r1.json()["ask_criteria_feedback"] == "positive"
 
-        # Доотправляем критерии
+        # Доотправляем расширенные критерии
         r1_crit = await client.post(
             f"/api/movies/{first_movie['id']}/rate",
             headers=h1,
             json={
                 "status": "watched",
                 "score": 10.0,
-                "liked_criteria": ["cinematography", "setting"],
+                "liked_criteria": ["cinematography", "setting", "plot_twist", "atmosphere", "dialogues"],
             },
         )
         assert r1_crit.status_code == 200
         assert r1_crit.json()["ask_criteria_feedback"] is None
+        assert "plot_twist" in r1_crit.json()["rating"]["liked_criteria"]
+
+        # Изменяем оценку (10.0 -> 6.0 с новыми критериями)
+        r1_edit = await client.post(
+            f"/api/movies/{first_movie['id']}/rate",
+            headers=h1,
+            json={
+                "status": "watched",
+                "score": 6.0,
+                "liked_criteria": ["atmosphere"],
+                "disliked_criteria": ["pacing"],
+            },
+        )
+        assert r1_edit.status_code == 200
+        assert r1_edit.json()["rating"]["score"] == 6.0
+        assert r1_edit.json()["rating"]["disliked_criteria"] == ["pacing"]
 
         # 3. Ставим 2/10 -> ожидаем ask_criteria_feedback == "negative"
         r2 = await client.post(
@@ -165,3 +188,8 @@ async def test_full_user_flow_vibe_and_team():
         col = await client.get("/api/movies/collection?status=watched", headers=h1)
         assert col.status_code == 200
         assert len(col.json()) >= 2
+
+        # 7. Удаляем оценку у second_movie и проверяем что она удалена
+        del_res = await client.delete(f"/api/movies/{second_movie['id']}/rate", headers=h1)
+        assert del_res.status_code == 200
+        assert del_res.json()["status"] == "deleted"

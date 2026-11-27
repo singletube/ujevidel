@@ -1,17 +1,23 @@
 import { useEffect, useState } from 'react'
-import { Brain, LogOut, RefreshCw } from 'lucide-react'
+import { Brain, LogOut, Pencil, RefreshCw, Search } from 'lucide-react'
 import { api } from '../api'
-import type { CollectionItem, TasteProfile, User } from '../types'
+import { EditRatingModal } from '../components/EditRatingModal'
+import { getMoviePosterCandidates } from '../components/MoviePosterArt'
+import { CRITERIA_OPTIONS, type CollectionItem, type TasteProfile, type User } from '../types'
 
 interface ProfilePageProps {
   user: User
   onLogout: () => void
 }
 
+const CRITERIA_MAP = Object.fromEntries(CRITERIA_OPTIONS.map((c) => [c.key, c]))
+
 export function ProfilePage({ user, onLogout }: ProfilePageProps) {
   const [profile, setProfile] = useState<TasteProfile | null>(null)
   const [collection, setCollection] = useState<CollectionItem[]>([])
-  const [tab, setTab] = useState<'watched' | 'watchlist'>('watched')
+  const [tab, setTab] = useState<'watched' | 'watchlist' | 'not_watched'>('watched')
+  const [filterText, setFilterText] = useState('')
+  const [editingItem, setEditingItem] = useState<CollectionItem | null>(null)
   const [retrainMsg, setRetrainMsg] = useState<string | null>(null)
   const [training, setTraining] = useState(false)
 
@@ -39,7 +45,15 @@ export function ProfilePage({ user, onLogout }: ProfilePageProps) {
     }
   }
 
-  const filtered = collection.filter((c) => c.rating.status === tab)
+  const filtered = collection.filter((c) => {
+    if (c.rating.status !== tab) return false
+    if (!filterText.trim()) return true
+    const q = filterText.trim().toLowerCase()
+    return (
+      c.movie.title_ru.toLowerCase().includes(q) ||
+      c.movie.title_orig.toLowerCase().includes(q)
+    )
+  })
 
   return (
     <div className="max-w-2xl mx-auto px-3 pb-24 pt-3 space-y-4">
@@ -153,7 +167,7 @@ export function ProfilePage({ user, onLogout }: ProfilePageProps) {
       )}
 
       <div className="rounded-3xl border border-zinc-800 bg-zinc-900/80 p-4 space-y-3">
-        <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-zinc-950 border border-zinc-800">
+        <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-zinc-950 border border-zinc-800">
           <button
             type="button"
             onClick={() => setTab('watched')}
@@ -172,46 +186,137 @@ export function ProfilePage({ user, onLogout }: ProfilePageProps) {
           >
             Буду смотреть
           </button>
+          <button
+            type="button"
+            onClick={() => setTab('not_watched')}
+            className={`py-2 rounded-lg text-xs font-semibold ${
+              tab === 'not_watched' ? 'bg-zinc-700 text-white' : 'text-zinc-400'
+            }`}
+          >
+            Не смотрел
+          </button>
+        </div>
+
+        <div className="relative">
+          <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
+          <input
+            type="text"
+            value={filterText}
+            onChange={(e) => setFilterText(e.target.value)}
+            placeholder="Поиск по моей коллекции..."
+            className="w-full rounded-xl bg-zinc-950 border border-zinc-800 pl-8 pr-3 py-2 text-xs text-white placeholder:text-zinc-500 focus:outline-none focus:border-indigo-500"
+          />
         </div>
 
         {filtered.length === 0 ? (
           <p className="text-xs text-zinc-500 text-center py-4">Список пока пуст</p>
         ) : (
           <div className="space-y-2">
-            {filtered.map((item) => (
-              <div
-                key={item.rating.id}
-                className="flex items-center justify-between gap-3 rounded-2xl bg-zinc-950/70 border border-zinc-800/80 px-3.5 py-2.5"
-              >
-                <div className="min-w-0">
-                  <div className="text-sm font-semibold text-white truncate">
-                    {item.movie.title_ru} ({item.movie.release_year})
+            {filtered.map((item) => {
+              const posterUrl = getMoviePosterCandidates(item.movie)[0] ?? null
+              const allCrit = [
+                ...item.rating.liked_criteria.map((k) => ({ k, pos: true })),
+                ...item.rating.disliked_criteria.map((k) => ({ k, pos: false })),
+              ]
+              return (
+                <div
+                  key={item.rating.id}
+                  onClick={() => setEditingItem(item)}
+                  className="flex items-center justify-between gap-3 rounded-2xl bg-zinc-950/70 hover:bg-zinc-950 border border-zinc-800/80 hover:border-indigo-500/40 px-3 py-2.5 cursor-pointer transition"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    {posterUrl && (
+                      <img
+                        src={posterUrl}
+                        alt={item.movie.title_ru}
+                        referrerPolicy="no-referrer"
+                        loading="lazy"
+                        className="w-10 h-14 rounded-lg object-cover border border-zinc-800 shrink-0"
+                      />
+                    )}
+                    <div className="min-w-0">
+                      <div className="text-sm font-semibold text-white truncate">
+                        {item.movie.title_ru} ({item.movie.release_year})
+                      </div>
+                      <div className="text-[11px] text-zinc-400 truncate">
+                        {item.movie.directors.join(', ')} • КП {item.movie.kp_rating ?? '—'} / IMDb{' '}
+                        {item.movie.imdb_rating ?? '—'}
+                      </div>
+                      {allCrit.length > 0 && (
+                        <div className="flex flex-wrap gap-1 mt-1">
+                          {allCrit.slice(0, 4).map(({ k, pos }) => {
+                            const meta = CRITERIA_MAP[k]
+                            return (
+                              <span
+                                key={k}
+                                className={`px-1.5 py-0.5 rounded text-[10px] ${
+                                  pos
+                                    ? 'bg-emerald-500/15 text-emerald-300'
+                                    : 'bg-rose-500/15 text-rose-300'
+                                }`}
+                              >
+                                {meta ? `${meta.emoji} ${meta.label}` : k}
+                              </span>
+                            )
+                          })}
+                          {allCrit.length > 4 && (
+                            <span className="text-[10px] text-zinc-500">+{allCrit.length - 4}</span>
+                          )}
+                        </div>
+                      )}
+                    </div>
                   </div>
-                  <div className="text-[11px] text-zinc-400 truncate">
-                    {item.movie.directors.join(', ')} • КП {item.movie.kp_rating ?? '—'} / IMDb{' '}
-                    {item.movie.imdb_rating ?? '—'}
+
+                  <div className="shrink-0 flex items-center gap-2">
+                    {item.rating.score != null ? (
+                      <span className="px-2.5 py-1 rounded-lg bg-indigo-500/20 text-indigo-300 text-xs font-bold">
+                        {item.rating.score}/10
+                      </span>
+                    ) : (
+                      <span className="text-xs text-zinc-400">
+                        {item.rating.quick_verdict === 'like'
+                          ? '👍'
+                          : item.rating.quick_verdict === 'dislike'
+                            ? '👎'
+                            : item.rating.status === 'watchlist'
+                              ? '🔖'
+                              : '👀'}
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        setEditingItem(item)
+                      }}
+                      className="p-1.5 rounded-lg bg-zinc-800/80 hover:bg-zinc-700 text-zinc-300"
+                      title="Изменить оценку"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                    </button>
                   </div>
                 </div>
-                <div className="shrink-0 text-right">
-                  {item.rating.score != null ? (
-                    <span className="px-2.5 py-1 rounded-lg bg-indigo-500/20 text-indigo-300 text-xs font-bold">
-                      {item.rating.score}/10
-                    </span>
-                  ) : (
-                    <span className="text-xs text-zinc-400">
-                      {item.rating.quick_verdict === 'like'
-                        ? '👍'
-                        : item.rating.quick_verdict === 'dislike'
-                          ? '👎'
-                          : '🔖'}
-                    </span>
-                  )}
-                </div>
-              </div>
-            ))}
+              )
+            })}
           </div>
         )}
       </div>
+
+      {editingItem && (
+        <EditRatingModal
+          movie={editingItem.movie}
+          initialRating={editingItem.rating}
+          onSaved={() => {
+            setEditingItem(null)
+            void loadData()
+          }}
+          onDeleted={() => {
+            setEditingItem(null)
+            void loadData()
+          }}
+          onClose={() => setEditingItem(null)}
+        />
+      )}
     </div>
   )
 }

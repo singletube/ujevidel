@@ -6,6 +6,7 @@ from app.database import get_db
 from app.models import User
 from app.schemas import RecommendationItemOut, TasteProfileOut
 from ml.recommender import (
+    _load_trained_model,
     build_taste_profile,
     recommend_for_user,
 )
@@ -53,6 +54,7 @@ async def retrain_neural_model(
     db: AsyncSession = Depends(get_db),
 ):
     metrics = await train_and_update_embeddings(db=db, epochs=12)
+    _load_trained_model.cache_clear()
     return {
         "status": "ok",
         "triggered_by": current_user.username,

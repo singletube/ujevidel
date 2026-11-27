@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react'
 import { AnimatePresence, motion, type PanInfo } from 'framer-motion'
-import { Bookmark, EyeOff, RotateCcw, Search, ThumbsDown, ThumbsUp } from 'lucide-react'
+import { Bookmark, EyeOff, Pencil, RotateCcw, Search, ThumbsDown, ThumbsUp } from 'lucide-react'
 import { api } from '../api'
 import { CriteriaSheet } from '../components/CriteriaSheet'
+import { EditRatingModal } from '../components/EditRatingModal'
 import { MoviePosterArt } from '../components/MoviePosterArt'
-import type { Movie } from '../types'
+import type { Movie, UserRating } from '../types'
 
 export function SwipeDeckPage() {
   const [deck, setDeck] = useState<Movie[]>([])
@@ -15,6 +16,8 @@ export function SwipeDeckPage() {
     score: number
     sentiment: 'positive' | 'negative'
   } | null>(null)
+  const [lastRated, setLastRated] = useState<{ movie: Movie; rating: UserRating } | null>(null)
+  const [editingLast, setEditingLast] = useState(false)
   const [toast, setToast] = useState<string | null>(null)
 
   const loadDeck = async (q = search) => {
@@ -53,6 +56,7 @@ export function SwipeDeckPage() {
         quick_verdict: quickVerdict ?? null,
         score: score ?? null,
       })
+      setLastRated({ movie, rating: res.rating })
 
       if (res.ask_criteria_feedback && score != null) {
         setCriteriaPrompt({
@@ -98,12 +102,13 @@ export function SwipeDeckPage() {
     setCriteriaPrompt(null)
     if (keys.length === 0) return
 
-    await api.rateMovie(movie.id, {
+    const res = await api.rateMovie(movie.id, {
       status: 'watched',
       score,
       liked_criteria: sentiment === 'positive' ? keys : [],
       disliked_criteria: sentiment === 'negative' ? keys : [],
     })
+    setLastRated({ movie, rating: res.rating })
     showToast(`Критерии для «${movie.title_ru}» учтены в нейросети!`)
   }
 
@@ -138,6 +143,22 @@ export function SwipeDeckPage() {
       {toast && (
         <div className="mb-3 px-3.5 py-2 rounded-xl bg-indigo-500/15 border border-indigo-500/30 text-indigo-200 text-xs text-center font-medium">
           {toast}
+        </div>
+      )}
+
+      {lastRated && (
+        <div className="mb-3 flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-zinc-900/90 border border-zinc-800 text-xs">
+          <span className="text-zinc-400 truncate">
+            Последний: <span className="text-zinc-200 font-medium">{lastRated.movie.title_ru}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => setEditingLast(true)}
+            className="shrink-0 px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-indigo-300 font-medium flex items-center gap-1"
+          >
+            <Pencil className="w-3 h-3" />
+            Изменить
+          </button>
         </div>
       )}
 
@@ -293,6 +314,26 @@ export function SwipeDeckPage() {
           sentiment={criteriaPrompt.sentiment}
           onSave={(keys) => void handleSaveCriteria(keys)}
           onSkip={() => setCriteriaPrompt(null)}
+        />
+      )}
+
+      {editingLast && lastRated && (
+        <EditRatingModal
+          movie={lastRated.movie}
+          initialRating={lastRated.rating}
+          onSaved={(updated) => {
+            setLastRated({ movie: lastRated.movie, rating: updated })
+            setEditingLast(false)
+            showToast(`Оценка для «${lastRated.movie.title_ru}» обновлена`)
+          }}
+          onDeleted={() => {
+            const restored = lastRated.movie
+            setLastRated(null)
+            setEditingLast(false)
+            setDeck((prev) => [restored, ...prev])
+            showToast(`«${restored.title_ru}» возвращен в колоду`)
+          }}
+          onClose={() => setEditingLast(false)}
         />
       )}
     </div>

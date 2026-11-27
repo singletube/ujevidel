@@ -1,9 +1,12 @@
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.responses import RedirectResponse
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.auth import get_current_user
+from app.config import settings
 from app.database import get_db
 from app.models import Movie, User, UserRating
 from app.schemas import (
@@ -115,13 +118,23 @@ async def rate_movie(
     if movie is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Фильм не найден")
 
-    # Валидируем ключи критериев
-    valid_liked = [c for c in payload.liked_criteria if c in CRITERIA_LABELS]
-    valid_disliked = [c for c in payload.disliked_criteria if c in CRITERIA_LABELS]
+    # Валидируем ключи критериев (None означает "не трогать существующие при обновлении")
+    valid_liked = (
+        [c for c in payload.liked_criteria if c in CRITERIA_LABELS]
+        if payload.liked_criteria is not None
+        else None
+    )
+    valid_disliked = (
+        [c for c in payload.disliked_criteria if c in CRITERIA_LABELS]
+        if payload.disliked_criteria is not None
+        else None
+    )
 
     # Если передана числовая оценка, но не передан quick_verdict — выводим автоматически
     quick_verdict = payload.quick_verdict
-    if payload.status == "watched" and quick_verdict is None and payload.score is not None:
+    if payload.status != "watched":
+        quick_verdict = None
+    elif quick_verdict is None and payload.score is not None:
         quick_verdict = "like" if payload.score >= 6.5 else "dislike"
 
     existing_res = await db.execute(
@@ -138,20 +151,28 @@ async def rate_movie(
             movie_id=movie_id,
             status=payload.status,
             quick_verdict=quick_verdict,
-            score=payload.score,
-            liked_criteria=valid_liked,
-            disliked_criteria=valid_disliked,
+            score=None if (payload.status != "watched" or payload.clear_score) else payload.score,
+            liked_criteria=valid_liked or [] if payload.status == "watched" else [],
+            disliked_criteria=valid_disliked or [] if payload.status == "watched" else [],
         )
         db.add(rating)
     else:
         rating.status = payload.status
-        rating.quick_verdict = quick_verdict
-        if payload.score is not None:
-            rating.score = payload.score
-        if valid_liked or payload.liked_criteria == []:
-            rating.liked_criteria = valid_liked
-        if valid_disliked or payload.disliked_criteria == []:
-            rating.disliked_criteria = valid_disliked
+        if payload.status != "watched":
+            rating.quick_verdict = None
+            rating.score = None
+            rating.liked_criteria = []
+            rating.disliked_criteria = []
+        else:
+            rating.quick_verdict = quick_verdict
+            if payload.clear_score:
+                rating.score = None
+            elif payload.score is not None:
+                rating.score = payload.score
+            if valid_liked is not None:
+                rating.liked_criteria = valid_liked
+            if valid_disliked is not None:
+                rating.disliked_criteria = valid_disliked
 
     await db.commit()
     await db.refresh(rating)
@@ -161,3 +182,62 @@ async def rate_movie(
         rating=UserRatingOut.model_validate(rating),
         ask_criteria_feedback=ask_feedback,
     )
+
+
+@router.delete("/{movie_id}/rate")
+async def delete_movie_rating(
+    movie_id: int,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    existing_res = await db.execute(
+        select(UserRating).where(
+            UserRating.user_id == current_user.id,
+            UserRating.movie_id == movie_id,
+        )
+    )
+    rating = existing_res.scalar_one_or_none()
+    if rating is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Оценка не найдена")
+    await db.delete(rating)
+    await db.commit()
+    return {"status": "deleted", "movie_id": movie_id}
+
+
+@router.get("/{movie_id}/poster")
+async def get_movie_poster_redirect(
+    movie_id: int,
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Динамически отдает редирект на постер Кинопоиска без локального хранения картинок.
+    Если у фильма еще нет kp_id, но задан KINOPOISK_API_KEY, находит kp_id на лету.
+    """
+    movie_res = await db.execute(select(Movie).where(Movie.id == movie_id))
+    movie = movie_res.scalar_one_or_none()
+    if movie is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Фильм не найден")
+
+    if movie.poster_url:
+        return RedirectResponse(url=movie.poster_url)
+
+    if not movie.kp_id and settings.kinopoisk_api_key and movie.imdb_id:
+        try:
+            async with httpx.AsyncClient(timeout=5.0) as client:
+                kr = await client.get(
+                    "https://kinopoiskapiunofficial.tech/api/v2.2/films",
+                    headers={"X-API-KEY": settings.kinopoisk_api_key},
+                    params={"imdbId": movie.imdb_id},
+                )
+                if kr.status_code == 200:
+                    items = kr.json().get("items", [])
+                    if items and items[0].get("kinopoiskId"):
+                        movie.kp_id = int(items[0]["kinopoiskId"])
+                        await db.commit()
+        except Exception:
+            pass
+
+    if movie.kp_id:
+        return RedirectResponse(url=f"https://st.kp.yandex.net/images/film_big/{movie.kp_id}.jpg")
+
+    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Постер не найден")

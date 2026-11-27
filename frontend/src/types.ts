@@ -117,12 +117,54 @@ export interface TeamState {
   candidates: TeamCandidate[]
 }
 
-export const CRITERIA_OPTIONS: { key: string; label: string; emoji: string }[] = [
-  { key: 'setting', label: 'Сеттинг / Атмосфера', emoji: '🌍' },
-  { key: 'acting', label: 'Актерская игра', emoji: '🎭' },
-  { key: 'directing', label: 'Режиссура', emoji: '🎬' },
-  { key: 'cinematography', label: 'Операторская работа', emoji: '🎥' },
-  { key: 'script', label: 'Сценарий / Твисты', emoji: '📜' },
-  { key: 'soundtrack', label: 'Саундтрек', emoji: '🎵' },
-  { key: 'pacing', label: 'Темп / Динамика', emoji: '⏳' },
+export type CriteriaGroup =
+  | 'Сюжет и смысл'
+  | 'Визуал и звук'
+  | 'Актеры и герои'
+  | 'Атмосфера и эмоции'
+
+export const CRITERIA_GROUPS: CriteriaGroup[] = [
+  'Сюжет и смысл',
+  'Визуал и звук',
+  'Актеры и герои',
+  'Атмосфера и эмоции',
+]
+
+export const CRITERIA_OPTIONS: {
+  key: string
+  label: string
+  emoji: string
+  group: CriteriaGroup
+}[] = [
+  // Сюжет и смысл
+  { key: 'script', label: 'Сценарий / Сюжет', emoji: '📜', group: 'Сюжет и смысл' },
+  { key: 'plot_twist', label: 'Твисты / Интрига', emoji: '🌀', group: 'Сюжет и смысл' },
+  { key: 'dialogues', label: 'Диалоги / Цитаты', emoji: '💬', group: 'Сюжет и смысл' },
+  { key: 'ending', label: 'Сильная концовка', emoji: '🏁', group: 'Сюжет и смысл' },
+  { key: 'depth', label: 'Глубина / Философия', emoji: '🧠', group: 'Сюжет и смысл' },
+  { key: 'originality', label: 'Оригинальность идеи', emoji: '💡', group: 'Сюжет и смысл' },
+
+  // Визуал и звук
+  { key: 'cinematography', label: 'Операторская работа', emoji: '🎥', group: 'Визуал и звук' },
+  { key: 'visual_style', label: 'Визуальный стиль / Цветокор', emoji: '🎨', group: 'Визуал и звук' },
+  { key: 'vfx', label: 'Спецэффекты / Экшн', emoji: '💥', group: 'Визуал и звук' },
+  { key: 'costumes_decor', label: 'Декорации и костюмы', emoji: '🏛️', group: 'Визуал и звук' },
+  { key: 'soundtrack', label: 'Саундтрек / Музыка', emoji: '🎵', group: 'Визуал и звук' },
+  { key: 'sound_design', label: 'Звуковой дизайн', emoji: '🔊', group: 'Визуал и звук' },
+
+  // Актеры и герои
+  { key: 'acting', label: 'Актерская игра', emoji: '🎭', group: 'Актеры и герои' },
+  { key: 'characters', label: 'Харизма / Развитие героев', emoji: '🦸', group: 'Актеры и герои' },
+  { key: 'antagonist', label: 'Крутой антагонист', emoji: '😈', group: 'Актеры и герои' },
+  { key: 'chemistry', label: 'Химия персонажей', emoji: '⚡', group: 'Актеры и герои' },
+  { key: 'directing', label: 'Режиссура', emoji: '🎬', group: 'Актеры и герои' },
+
+  // Атмосфера и эмоции
+  { key: 'setting', label: 'Сеттинг / Мир фильма', emoji: '🌍', group: 'Атмосфера и эмоции' },
+  { key: 'atmosphere', label: 'Атмосфера / Вайб', emoji: '🌫️', group: 'Атмосфера и эмоции' },
+  { key: 'pacing', label: 'Темп / Динамика', emoji: '⏳', group: 'Атмосфера и эмоции' },
+  { key: 'tension', label: 'Саспенс / Напряжение', emoji: '😰', group: 'Атмосфера и эмоции' },
+  { key: 'humor', label: 'Юмор / Ирония', emoji: '😂', group: 'Атмосфера и эмоции' },
+  { key: 'emotional', label: 'Эмоции / Драматизм', emoji: '💔', group: 'Атмосфера и эмоции' },
+  { key: 'realism', label: 'Реализм / Достоверность', emoji: '🔍', group: 'Атмосфера и эмоции' },
 ]

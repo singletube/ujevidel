@@ -20,6 +20,8 @@ from ml.device import get_compute_device, get_device_label
 from ml.models.two_tower import (
     CRITERIA_ORDER,
     ITEM_EMB_DIM,
+    NUM_CRITERIA,
+    NUM_NUMERIC_FEATS,
     MovieTwoTowerNet,
     hash_entity,
 )
@@ -214,7 +216,7 @@ async def train_and_update_embeddings(db: AsyncSession, epochs: int = 15) -> dic
                 if "hist_full" in item:
                     hist_list = item["hist_full"][:MAX_HISTORY]
                 else:
-                    hist_list = [(m, sig, [0.0] * 7) for m, sig in item["hist"]][:MAX_HISTORY]
+                    hist_list = [(m, sig, [0.0] * NUM_CRITERIA) for m, sig in item["hist"]][:MAX_HISTORY]
 
                 hv_row, hn_row, he_row, hs_row, hc_row, hm_row = [], [], [], [], [], []
                 for hm_movie, sig, crit in hist_list:
@@ -228,10 +230,10 @@ async def train_and_update_embeddings(db: AsyncSession, epochs: int = 15) -> dic
 
                 while len(hv_row) < MAX_HISTORY:
                     hv_row.append([0.0] * VIBE_DIM)
-                    hn_row.append([0.0] * 11)
+                    hn_row.append([0.0] * NUM_NUMERIC_FEATS)
                     he_row.append([0] * MAX_ENTITIES)
                     hs_row.append([0.0])
-                    hc_row.append([0.0] * 7)
+                    hc_row.append([0.0] * NUM_CRITERIA)
                     hm_row.append(0.0)
 
                 h_vibes.append(hv_row)

@@ -1,26 +1,64 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 CRITERIA_LABELS: dict[str, str] = {
-    "setting": "Сеттинг / Атмосфера",
-    "acting": "Актерская игра",
-    "directing": "Режиссура",
+    # Сюжет и смысл
+    "script": "Сценарий / Сюжет",
+    "plot_twist": "Твисты / Интрига",
+    "dialogues": "Диалоги / Цитаты",
+    "ending": "Сильная концовка",
+    "depth": "Глубина / Философия",
+    "originality": "Оригинальность идеи",
+    # Визуал и звук
     "cinematography": "Операторская работа",
-    "script": "Сценарий / Твисты",
-    "soundtrack": "Саундтрек",
+    "visual_style": "Визуальный стиль / Цветокор",
+    "vfx": "Спецэффекты / Экшн",
+    "costumes_decor": "Декорации и костюмы",
+    "soundtrack": "Саундтрек / Музыка",
+    "sound_design": "Звуковой дизайн",
+    # Актеры и персонажи
+    "acting": "Актерская игра",
+    "characters": "Харизма / Развитие героев",
+    "antagonist": "Крутой антагонист",
+    "chemistry": "Химия персонажей",
+    "directing": "Режиссура",
+    # Атмосфера и эмоции
+    "setting": "Сеттинг / Мир фильма",
+    "atmosphere": "Атмосфера / Вайб",
     "pacing": "Темп / Динамика",
+    "tension": "Саспенс / Напряжение",
+    "humor": "Юмор / Ирония",
+    "emotional": "Эмоции / Драматизм",
+    "realism": "Реализм / Достоверность",
 }
 
 CriteriaKey = Literal[
-    "setting",
-    "acting",
-    "directing",
-    "cinematography",
     "script",
+    "plot_twist",
+    "dialogues",
+    "ending",
+    "depth",
+    "originality",
+    "cinematography",
+    "visual_style",
+    "vfx",
+    "costumes_decor",
     "soundtrack",
+    "sound_design",
+    "acting",
+    "characters",
+    "antagonist",
+    "chemistry",
+    "directing",
+    "setting",
+    "atmosphere",
     "pacing",
+    "tension",
+    "humor",
+    "emotional",
+    "realism",
 ]
 
 
@@ -82,6 +120,13 @@ class MovieOut(BaseModel):
 
     model_config = {"from_attributes": True}
 
+    @model_validator(mode="after")
+    def _fill_dynamic_kp_poster(self) -> "MovieOut":
+        # Картинки не храним в БД/локально — формируем ссылку на CDN Кинопоиска на лету по kp_id
+        if not self.poster_url and self.kp_id:
+            self.poster_url = f"https://st.kp.yandex.net/images/film_big/{self.kp_id}.jpg"
+        return self
+
 
 class UserRatingOut(BaseModel):
     id: int
@@ -105,8 +150,9 @@ class RateMovieRequest(BaseModel):
     status: Literal["watched", "watchlist", "not_watched"] = "watched"
     quick_verdict: Literal["like", "dislike"] | None = None
     score: float | None = Field(default=None, ge=1.0, le=10.0)
-    liked_criteria: list[str] = Field(default_factory=list)
-    disliked_criteria: list[str] = Field(default_factory=list)
+    clear_score: bool = False
+    liked_criteria: list[str] | None = None
+    disliked_criteria: list[str] | None = None
 
 
 class RateMovieResponse(BaseModel):

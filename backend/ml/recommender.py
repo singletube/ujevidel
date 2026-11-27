@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models import Movie, UserRating
 from app.schemas import CRITERIA_LABELS, MovieOut, RecommendationItemOut, TasteProfileOut, TasteStatItem
 from ml.device import get_compute_device, get_device_label
-from ml.models.two_tower import ITEM_EMB_DIM, MovieTwoTowerNet
+from ml.models.two_tower import ITEM_EMB_DIM, NUM_CRITERIA, MovieTwoTowerNet
 from ml.train_two_tower import CHECKPOINT_PATH, MAX_HISTORY, movie_to_tensors, rating_to_signal
 from ml.vibe_encoder import encode_vibe_text
 
@@ -62,9 +62,9 @@ def _compute_person_weights(
         disliked_c = set(r.disliked_criteria or [])
 
         # Если пользователь отметил конкретный критерий — усиливаем соответствующие персоны!
-        dir_boost = 1.8 if "directing" in liked_c else (-1.0 if "directing" in disliked_c else 1.0)
-        cin_boost = 2.0 if "cinematography" in liked_c else (-1.0 if "cinematography" in disliked_c else 1.0)
-        act_boost = 1.7 if "acting" in liked_c else (-1.0 if "acting" in disliked_c else 1.0)
+        dir_boost = 1.8 if ({"directing", "atmosphere", "pacing"} & liked_c) else (-1.0 if "directing" in disliked_c else 1.0)
+        cin_boost = 2.0 if ({"cinematography", "visual_style"} & liked_c) else (-1.0 if ({"cinematography", "visual_style"} & disliked_c) else 1.0)
+        act_boost = 1.7 if ({"acting", "characters", "antagonist", "chemistry"} & liked_c) else (-1.0 if "acting" in disliked_c else 1.0)
 
         for d in m.directors or []:
             directors[d] += sig * dir_boost
@@ -123,7 +123,7 @@ def _predict_user_vector(
     while len(hist_embs) < MAX_HISTORY:
         hist_embs.append([0.0] * ITEM_EMB_DIM)
         hist_sigs.append([0.0])
-        hist_crits.append([0.0] * 7)
+        hist_crits.append([0.0] * NUM_CRITERIA)
         hist_masks.append(0.0)
 
     with torch.no_grad():

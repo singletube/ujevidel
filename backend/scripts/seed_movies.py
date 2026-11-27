@@ -1118,6 +1118,93 @@ SEED_MOVIES = [
 ]
 
 
+KP_ID_BY_IMDB: dict[str, int] = {
+    "tt1392214": 455194,
+    "tt0114369": 377,
+    "tt0353969": 65770,
+    "tt0443706": 102838,
+    "tt1130884": 397667,
+    "tt1856101": 589290,
+    "tt0780504": 276598,
+    "tt1877830": 590286,
+    "tt0162661": 5622,
+    "tt8946378": 1188529,
+    "tt6751668": 1043758,
+    "tt0816692": 258687,
+    "tt1375666": 447301,
+    "tt0482571": 195334,
+    "tt2543164": 718811,
+    "tt15239678": 4540126,
+    "tt0477348": 195434,
+    "tt0469494": 196604,
+    "tt2582802": 725190,
+    "tt3783958": 841081,
+    "tt2278388": 683999,
+    "tt8367814": 1143242,
+    "tt0137523": 361,
+    "tt2267998": 692861,
+    "tt0407887": 81314,
+    "tt0338013": 5492,
+    "tt0364569": 75871,
+    "tt0110413": 389,
+    "tt0110912": 342,
+    "tt0361748": 9691,
+    "tt1392190": 453406,
+    "tt0102926": 345,
+    "tt0327056": 3563,
+    "tt7984734": 1118222,
+    "tt0246578": 424,
+    "tt0166924": 466,
+    "tt0947798": 278273,
+    "tt0780536": 276295,
+    "tt5027774": 944098,
+    "tt2106476": 647671,
+    "tt10288566": 1263787,
+    "tt0118767": 41519,
+    "tt3560686": 808639,
+    "tt14536120": 1115471,
+    "tt0111161": 326,
+    "tt0120689": 435,
+    "tt0172495": 474,
+    "tt1675434": 535341,
+    "tt6966692": 1108577,
+    "tt3464902": 819846,
+    "tt0180093": 367,
+    "tt0468569": 111543,
+    "tt1345836": 403,
+    "tt0209144": 335,
+    "tt0119174": 12198,
+    "tt2872718": 760815,
+    "tt3397884": 841677,
+    "tt1798709": 577488,
+}
+
+
+def _expand_criteria_profile(item: dict) -> dict[str, float]:
+    cp = dict(item.get("criteria_profile", {}))
+    kw = set(k.lower() for k in item.get("keywords", []))
+    genres = set(g.lower() for g in item.get("genres", []))
+
+    cp.setdefault("atmosphere", cp.get("setting", 0.8))
+    cp.setdefault("visual_style", cp.get("cinematography", 0.8))
+    cp.setdefault("sound_design", round(cp.get("soundtrack", 0.75) * 0.95, 2))
+    cp.setdefault("plot_twist", 0.92 if "твист" in kw else round(cp.get("script", 0.75) * 0.88, 2))
+    cp.setdefault("dialogues", 0.94 if "диалоги" in kw else round(cp.get("script", 0.75) * 0.92, 2))
+    cp.setdefault("ending", round((cp.get("script", 0.8) + cp.get("directing", 0.8)) / 2, 2))
+    cp.setdefault("depth", 0.9 if ("философия" in kw or "психологический" in kw) else 0.72)
+    cp.setdefault("originality", 0.9 if ("сюрреализм" in kw or "нелинейный" in kw or "артхаус" in kw) else 0.78)
+    cp.setdefault("vfx", 0.9 if ("фантастика" in genres or "боевик" in genres or "фэнтези" in genres) else 0.55)
+    cp.setdefault("costumes_decor", cp.get("setting", 0.8))
+    cp.setdefault("characters", cp.get("acting", 0.85))
+    cp.setdefault("antagonist", 0.9 if ("маньяк" in kw or "хаос" in kw or "триллер" in genres) else 0.65)
+    cp.setdefault("chemistry", 0.88 if ("дружба" in kw or "мелодрама" in genres) else 0.74)
+    cp.setdefault("tension", 0.92 if ("триллер" in genres or "саспенс" in kw) else 0.65)
+    cp.setdefault("humor", 0.88 if ("комедия" in genres or "ирония" in kw or "черный юмор" in kw) else 0.35)
+    cp.setdefault("emotional", 0.9 if ("драма" in genres or "трогательный" in kw) else 0.7)
+    cp.setdefault("realism", 0.45 if ("фантастика" in genres or "фэнтези" in genres) else 0.84)
+    return cp
+
+
 async def seed() -> None:
     await init_db()
     async with AsyncSessionLocal() as db:
@@ -1133,14 +1220,18 @@ async def seed() -> None:
                 + item["cinematographers"]
             )
             vibe_vec = encode_vibe_text(vibe_text)
+            kp_id = KP_ID_BY_IMDB.get(item["imdb_id"])
+            expanded_cp = _expand_criteria_profile(item)
 
             if movie is None:
-                movie = Movie(**item, vibe_embedding=vibe_vec)
+                data = {**item, "kp_id": kp_id, "criteria_profile": expanded_cp}
+                movie = Movie(**data, vibe_embedding=vibe_vec)
                 db.add(movie)
                 inserted += 1
             else:
+                movie.kp_id = kp_id
                 movie.vibe_embedding = vibe_vec
-                movie.criteria_profile = item["criteria_profile"]
+                movie.criteria_profile = expanded_cp
         await db.commit()
         print(f"Сидер завершен: добавлено {inserted} новых фильмов, всего в пачке {len(SEED_MOVIES)}.")
 
