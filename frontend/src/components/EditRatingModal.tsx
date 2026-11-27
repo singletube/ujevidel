@@ -243,6 +243,40 @@ export function EditRatingModal({
                 </div>
 
                 <div className="space-y-2.5">
+                  {movie.cast_members.length > 0 && (
+                    <div>
+                      <div className="text-[10px] uppercase tracking-wider text-zinc-500 font-semibold mb-1">
+                        🎭 Актеры главных ролей
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {movie.cast_members.slice(0, 3).map((actor) => {
+                          const key = `actor:${actor}`
+                          const active =
+                            criteriaTab === 'liked'
+                              ? likedCriteria.includes(key)
+                              : dislikedCriteria.includes(key)
+                          return (
+                            <button
+                              key={key}
+                              type="button"
+                              onClick={() => toggleCriterion(key)}
+                              className={`px-2 py-1 rounded-lg text-[11px] font-medium border transition flex items-center gap-1 ${
+                                active
+                                  ? criteriaTab === 'liked'
+                                    ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                                    : 'bg-rose-500/20 border-rose-400 text-rose-200'
+                                  : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                              }`}
+                            >
+                              <span>🎭</span>
+                              <span>{actor}</span>
+                            </button>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  )}
+
                   {CRITERIA_GROUPS.map((group) => {
                     const opts = CRITERIA_OPTIONS.filter((o) => o.group === group)
                     return (

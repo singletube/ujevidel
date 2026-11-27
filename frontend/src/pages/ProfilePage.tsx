@@ -246,6 +246,11 @@ export function ProfilePage({ user, onLogout }: ProfilePageProps) {
                         <div className="flex flex-wrap gap-1 mt-1">
                           {allCrit.slice(0, 4).map(({ k, pos }) => {
                             const meta = CRITERIA_MAP[k]
+                            const label = meta
+                              ? `${meta.emoji} ${meta.label}`
+                              : k.startsWith('actor:')
+                                ? `🎭 ${k.slice(6)}`
+                                : k
                             return (
                               <span
                                 key={k}
@@ -255,7 +260,7 @@ export function ProfilePage({ user, onLogout }: ProfilePageProps) {
                                     : 'bg-rose-500/15 text-rose-300'
                                 }`}
                               >
-                                {meta ? `${meta.emoji} ${meta.label}` : k}
+                                {label}
                               </span>
                             )
                           })}

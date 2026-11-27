@@ -12,14 +12,16 @@ import asyncio
 import csv
 from pathlib import Path
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from app.database import AsyncSessionLocal, init_db
-from app.models import Movie
+from app.models import Movie, TeamVote, UserRating
 from ml.vibe_encoder import encode_vibe_text
+from scripts.cast_data import PERSON_EN_TO_RU, RUSSIAN_MOVIE_CASTS
 from scripts.seed_movies import _expand_criteria_profile, seed
 
 CSV_PATH = Path(__file__).resolve().parents[1] / "data" / "raw" / "kinopoisk_data" / "kp_all_movies.csv"
+IMDB_CSV_PATH = Path(__file__).resolve().parents[1] / "data" / "raw" / "imdb_top_1000" / "imdb_top_1000.csv"
 
 NEW_YEAR_TITLE_MARKERS = [
     "один дома",
@@ -387,14 +389,94 @@ def _infer_keywords(title_ru: str, title_orig: str, genres: list[str], countries
     return kws
 
 
-async def import_all(limit: int = 2500) -> None:
+def _is_series(title_ru: str, title_orig: str = "", runtime: int | None = None) -> bool:
+    low = f"{title_ru} {title_orig}".lower()
+    if any(marker in low for marker in ("сериал", "мини-сериал", "(тв)", "(tv series", "(mini-series")):
+        return True
+    if runtime is not None and (runtime < 55 or runtime > 255):
+        return True
+    return False
+
+
+def _load_imdb_top_1000() -> tuple[dict[tuple[str, int], dict], dict[str, dict]]:
+    by_title_year: dict[tuple[str, int], dict] = {}
+    by_title: dict[str, dict] = {}
+    if not IMDB_CSV_PATH.exists():
+        return by_title_year, by_title
+
+    with IMDB_CSV_PATH.open("r", encoding="utf-8", errors="replace") as f:
+        for row in csv.DictReader(f):
+            title = (row.get("Series_Title") or "").strip().lower()
+            year = _safe_int(row.get("Released_Year", ""))
+            director = (row.get("Director") or "").strip()
+            stars = [
+                PERSON_EN_TO_RU.get((row.get(k) or "").strip(), (row.get(k) or "").strip())
+                for k in ("Star1", "Star2", "Star3")
+                if (row.get(k) or "").strip()
+            ][:3]
+            info = {
+                "directors": [PERSON_EN_TO_RU.get(director, director)] if director else [],
+                "cast_members": stars,
+                "overview": (row.get("Overview") or "").strip(),
+            }
+            if title and year:
+                by_title_year[(title, year)] = info
+            if title and title not in by_title:
+                by_title[title] = info
+    return by_title_year, by_title
+
+
+def _lookup_cast_and_director(
+    title_ru: str,
+    title_orig: str,
+    year: int,
+    imdb_by_ty: dict[tuple[str, int], dict],
+    imdb_by_t: dict[str, dict],
+) -> tuple[list[str], list[str], str]:
+    ru_cast = RUSSIAN_MOVIE_CASTS.get(title_ru.strip().lower(), [])
+    info = imdb_by_ty.get((title_orig.strip().lower(), year)) or imdb_by_t.get(title_orig.strip().lower())
+    directors = list(info["directors"]) if info else []
+    cast = list(ru_cast or (info["cast_members"] if info else []))[:3]
+    overview = info["overview"] if info else ""
+    return directors, cast, overview
+
+
+async def import_all(limit: int = 6000) -> None:
     await init_db()
     # Сначала обновим стартовые 58 фильмов с исправленными kp_id
     await seed()
 
+    imdb_by_ty, imdb_by_t = _load_imdb_top_1000()
+
     async with AsyncSessionLocal() as db:
         existing_res = await db.execute(select(Movie))
         existing_movies = list(existing_res.scalars().all())
+
+        # Удаляем случайно попавшие сериалы и ограничиваем cast_members до 3 главных актёров
+        series_ids = [
+            m.id for m in existing_movies if _is_series(m.title_ru or "", m.title_orig or "", m.runtime_minutes)
+        ]
+        if series_ids:
+            await db.execute(delete(TeamVote).where(TeamVote.movie_id.in_(series_ids)))
+            await db.execute(delete(UserRating).where(UserRating.movie_id.in_(series_ids)))
+            await db.execute(delete(Movie).where(Movie.id.in_(series_ids)))
+            await db.commit()
+            print(f"Удалено сериалов из базы: {len(series_ids)}")
+            existing_res = await db.execute(select(Movie))
+            existing_movies = list(existing_res.scalars().all())
+
+        for m in existing_movies:
+            if m.cast_members and len(m.cast_members) > 3:
+                m.cast_members = m.cast_members[:3]
+            if not m.cast_members:
+                dirs, cast, _ = _lookup_cast_and_director(
+                    m.title_ru or "", m.title_orig or "", m.release_year, imdb_by_ty, imdb_by_t
+                )
+                if cast:
+                    m.cast_members = cast[:3]
+                if dirs and not m.directors:
+                    m.directors = dirs
+
         by_kp: dict[int, Movie] = {m.kp_id: m for m in existing_movies if m.kp_id}
         by_imdb: dict[str, Movie] = {m.imdb_id: m for m in existing_movies if m.imdb_id}
 
@@ -411,15 +493,17 @@ async def import_all(limit: int = 2500) -> None:
             )
             vibe_vec = encode_vibe_text(vibe_text)
             cp = _expand_criteria_profile(item)
+            trimmed_cast = list(item.get("cast_members") or [])[:3]
 
             existing = by_kp.get(kp_id) or (by_imdb.get(imdb_id) if imdb_id else None)
             if existing is not None:
                 existing.kp_id = kp_id
+                existing.cast_members = trimmed_cast
                 existing.keywords = list(dict.fromkeys((existing.keywords or []) + item["keywords"]))
                 existing.vibe_embedding = vibe_vec
                 existing.criteria_profile = cp
             else:
-                data = {**item, "criteria_profile": cp}
+                data = {**item, "cast_members": trimmed_cast, "criteria_profile": cp}
                 movie = Movie(**data, vibe_embedding=vibe_vec)
                 db.add(movie)
                 by_kp[kp_id] = movie
@@ -436,7 +520,9 @@ async def import_all(limit: int = 2500) -> None:
         with CSV_PATH.open("r", encoding="utf-8", errors="replace") as f:
             for row in csv.DictReader(f):
                 title_ru = (row.get("name_rus") or "").strip()
-                if not title_ru or "(сериал)" in title_ru.lower() or "(мини-сериал)" in title_ru.lower():
+                title_orig = (row.get("name_eng") or title_ru).strip()
+                runtime = _safe_int(row.get("movie_duration", ""))
+                if not title_ru or _is_series(title_ru, title_orig, runtime):
                     continue
                 kp_id = _safe_int(row.get("movie_id", ""))
                 year = _safe_int(row.get("movie_year", ""))
@@ -446,15 +532,15 @@ async def import_all(limit: int = 2500) -> None:
                 imdb_rating = _safe_float(row.get("imdb_rating", ""))
                 if not kp_id or not year or year < 1920:
                     continue
-                if kp_votes < 500 and imdb_votes < 1000:
+                if kp_votes < 300 and imdb_votes < 500:
                     continue
                 rows.append(
                     {
                         "kp_id": kp_id,
                         "title_ru": title_ru,
-                        "title_orig": (row.get("name_eng") or title_ru).strip(),
+                        "title_orig": title_orig,
                         "release_year": year,
-                        "runtime_minutes": _safe_int(row.get("movie_duration", "")),
+                        "runtime_minutes": runtime,
                         "kp_rating": kp_rating,
                         "kp_votes": kp_votes,
                         "imdb_rating": imdb_rating,
@@ -476,8 +562,11 @@ async def import_all(limit: int = 2500) -> None:
         batch_count = 0
         for item in top_rows:
             kp_id = item["kp_id"]
+            dirs, cast, imdb_overview = _lookup_cast_and_director(
+                item["title_ru"], item["title_orig"], item["release_year"], imdb_by_ty, imdb_by_t
+            )
             if kp_id in by_kp:
-                # Дополним недостающие голоса/ключевые слова
+                # Дополним недостающие голоса/актеров/ключевые слова
                 ex = by_kp[kp_id]
                 kws = _infer_keywords(ex.title_ru, ex.title_orig, ex.genres or [], ex.countries or [])
                 if kws:
@@ -487,11 +576,22 @@ async def import_all(limit: int = 2500) -> None:
                     )
                 if not ex.kp_votes and item["kp_votes"]:
                     ex.kp_votes = item["kp_votes"]
+                if not ex.cast_members and cast:
+                    ex.cast_members = cast[:3]
+                if not ex.directors and dirs:
+                    ex.directors = dirs
                 csv_updated += 1
                 continue
 
             kws = _infer_keywords(item["title_ru"], item["title_orig"], item["genres"], item["countries"])
-            vibe_text = " ".join([item["title_ru"], item["title_orig"]] + item["genres"] + item["countries"] + kws)
+            vibe_text = " ".join(
+                [item["title_ru"], item["title_orig"], imdb_overview]
+                + item["genres"]
+                + item["countries"]
+                + kws
+                + dirs
+                + cast
+            )
             vibe_vec = encode_vibe_text(vibe_text)
             cp = _expand_criteria_profile(
                 {
@@ -514,12 +614,12 @@ async def import_all(limit: int = 2500) -> None:
                 title_orig=item["title_orig"],
                 release_year=item["release_year"],
                 runtime_minutes=item["runtime_minutes"],
-                overview="",
+                overview=imdb_overview,
                 genres=item["genres"],
                 countries=item["countries"],
-                directors=[],
+                directors=dirs,
                 cinematographers=[],
-                cast_members=[],
+                cast_members=cast[:3],
                 keywords=kws,
                 kp_rating=item["kp_rating"],
                 kp_votes=item["kp_votes"],
@@ -544,6 +644,6 @@ async def import_all(limit: int = 2500) -> None:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--limit", type=int, default=2500)
+    parser.add_argument("--limit", type=int, default=6000)
     args = parser.parse_args()
     asyncio.run(import_all(limit=args.limit))

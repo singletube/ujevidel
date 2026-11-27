@@ -79,28 +79,47 @@ async def test_full_user_flow_vibe_and_team():
         second_movie = deck[1]
         assert first_movie["poster_url"] and "st.kp.yandex.net" in first_movie["poster_url"]
 
-        # 2. Ставим 10/10 -> ожидаем ask_criteria_feedback == "positive"
+        # 2. Проверяем порог шторки критериев: 4..7 не спрашивает, 8 -> positive, 3 -> negative
+        for neutral_score in (4.0, 7.0):
+            rn = await client.post(
+                f"/api/movies/{first_movie['id']}/rate",
+                headers=h1,
+                json={"status": "watched", "score": neutral_score},
+            )
+            assert rn.status_code == 200
+            assert rn.json()["ask_criteria_feedback"] is None
+
+        rn_neg = await client.post(
+            f"/api/movies/{first_movie['id']}/rate",
+            headers=h1,
+            json={"status": "watched", "score": 3.0},
+        )
+        assert rn_neg.status_code == 200
+        assert rn_neg.json()["ask_criteria_feedback"] == "negative"
+
+        # Ставим 8/10 -> ожидаем ask_criteria_feedback == "positive"
         r1 = await client.post(
             f"/api/movies/{first_movie['id']}/rate",
             headers=h1,
-            json={"status": "watched", "score": 10.0},
+            json={"status": "watched", "score": 8.0},
         )
         assert r1.status_code == 200
         assert r1.json()["ask_criteria_feedback"] == "positive"
 
-        # Доотправляем расширенные критерии
+        # Доотправляем расширенные критерии + актёра в actor:<Name>
         r1_crit = await client.post(
             f"/api/movies/{first_movie['id']}/rate",
             headers=h1,
             json={
                 "status": "watched",
-                "score": 10.0,
-                "liked_criteria": ["cinematography", "setting", "plot_twist", "atmosphere", "dialogues"],
+                "score": 8.0,
+                "liked_criteria": ["cinematography", "setting", "plot_twist", "atmosphere", "dialogues", "actor:Евгений Ткачук"],
             },
         )
         assert r1_crit.status_code == 200
         assert r1_crit.json()["ask_criteria_feedback"] is None
         assert "plot_twist" in r1_crit.json()["rating"]["liked_criteria"]
+        assert "actor:Евгений Ткачук" in r1_crit.json()["rating"]["liked_criteria"]
 
         # Изменяем оценку (10.0 -> 6.0 с новыми критериями)
         r1_edit = await client.post(
@@ -204,7 +223,12 @@ async def test_large_db_fuzzy_search_and_new_year_vibe():
     async with AsyncSessionLocal() as db:
         count_res = await db.execute(select(func.count()).select_from(Movie))
         total_movies = count_res.scalar_one()
-        assert total_movies >= 1000, f"Ожидалось >= 1000 фильмов, получено {total_movies}"
+        assert total_movies >= 5000, f"Ожидалось >= 5000 фильмов, получено {total_movies}"
+
+        series_res = await db.execute(
+            select(func.count()).select_from(Movie).where(Movie.title_ru.ilike("%сериал%"))
+        )
+        assert series_res.scalar_one() == 0, "В таблице movies не должно быть сериалов"
 
         mystic_res = await db.execute(select(Movie).where(Movie.imdb_id == "tt0327056"))
         mystic = mystic_res.scalar_one()

@@ -155,69 +155,161 @@ export function DiscoverPage() {
           Подходящих непросмотренных фильмов не найдено. Попробуйте ослабить фильтры.
         </div>
       ) : (
-        <div className="grid sm:grid-cols-2 gap-4">
-          {items.map((item) => {
-            const pct = Math.min(99, Math.max(45, Math.round(item.match_score * 100)))
-            const statusText = actionedIds[item.movie.id]
-
+        <div className="space-y-4">
+          {/* Самый рекомендуемый фильм (Hero-карточка) */}
+          {(() => {
+            const top = items[0]
+            const topPct = Math.min(99, Math.max(45, Math.round(top.match_score * 100)))
+            const topStatus = actionedIds[top.movie.id]
             return (
-              <div
-                key={item.movie.id}
-                className="rounded-3xl border border-zinc-800 bg-zinc-900/80 p-3.5 flex flex-col justify-between gap-3"
-              >
-                <div className="space-y-3">
-                  <MoviePosterArt movie={item.movie} />
-
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="px-2.5 py-1 rounded-full bg-indigo-500/15 border border-indigo-500/30 text-indigo-300 text-xs font-bold">
-                      Совпадение {pct}%
+              <div className="rounded-3xl border border-indigo-500/40 bg-gradient-to-br from-indigo-950/60 via-zinc-900 to-zinc-900 p-4 sm:p-5 space-y-3 shadow-xl shadow-indigo-950/30">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-indigo-500/20 border border-indigo-400/40 text-indigo-200 text-xs font-bold">
+                    🏆 Самый рекомендуемый фильм для вас
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <span className="px-2.5 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs font-bold">
+                      Совпадение {topPct}%
                     </span>
-                    <span className="text-[11px] text-zinc-500">
-                      Нейросеть {Math.round(item.neural_score * 100)}%
+                    <span className="text-[11px] text-zinc-400 hidden sm:inline">
+                      Нейросеть {Math.round(top.neural_score * 100)}%
                     </span>
                   </div>
+                </div>
 
-                  <div className="flex flex-wrap gap-1.5">
-                    {item.reasons.map((r) => (
+                <MoviePosterArt movie={top.movie} />
+
+                <div className="flex flex-wrap gap-1.5">
+                  {top.reasons.map((r) => (
+                    <span
+                      key={r}
+                      className="px-2.5 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/25 text-emerald-300 text-xs font-medium"
+                    >
+                      {r}
+                    </span>
+                  ))}
+                </div>
+
+                {top.movie.cast_members.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-xs text-zinc-500">В главных ролях:</span>
+                    {top.movie.cast_members.slice(0, 3).map((actor) => (
                       <span
-                        key={r}
-                        className="px-2 py-0.5 rounded-md bg-emerald-500/10 border border-emerald-500/20 text-emerald-300 text-[11px]"
+                        key={actor}
+                        className="px-2 py-0.5 rounded-md bg-zinc-950 border border-zinc-800 text-xs text-zinc-200"
                       >
-                        {r}
+                        🎭 {actor}
                       </span>
                     ))}
                   </div>
+                )}
 
-                  <p className="text-xs text-zinc-400 line-clamp-3">{item.movie.overview}</p>
-                </div>
+                {top.movie.overview && (
+                  <p className="text-xs sm:text-sm text-zinc-300 leading-relaxed">
+                    {top.movie.overview}
+                  </p>
+                )}
 
-                {statusText ? (
-                  <div className="py-2 rounded-xl bg-zinc-800/80 text-center text-xs font-medium text-emerald-300">
-                    {statusText}
+                {topStatus ? (
+                  <div className="py-2.5 rounded-xl bg-zinc-800/80 text-center text-xs font-medium text-emerald-300">
+                    {topStatus}
                   </div>
                 ) : (
-                  <div className="grid grid-cols-2 gap-2 pt-1">
+                  <div className="grid grid-cols-2 gap-2.5 pt-1">
                     <button
                       type="button"
-                      onClick={() => void quickMark(item.movie.id, 'watchlist')}
-                      className="py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-300 text-xs font-semibold flex items-center justify-center gap-1"
+                      onClick={() => void quickMark(top.movie.id, 'watchlist')}
+                      className="py-2.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-300 text-xs sm:text-sm font-semibold flex items-center justify-center gap-1.5"
                     >
-                      <Bookmark className="w-3.5 h-3.5" />
+                      <Bookmark className="w-4 h-4" />
                       Хочу глянуть
                     </button>
                     <button
                       type="button"
-                      onClick={() => setRatingMovie(item.movie)}
-                      className="py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-semibold flex items-center justify-center gap-1"
+                      onClick={() => setRatingMovie(top.movie)}
+                      className="py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs sm:text-sm font-semibold flex items-center justify-center gap-1.5"
                     >
-                      <Check className="w-3.5 h-3.5" />
+                      <Check className="w-4 h-4" />
                       Оценить
                     </button>
                   </div>
                 )}
               </div>
             )
-          })}
+          })()}
+
+          {items.length > 1 && (
+            <div className="grid sm:grid-cols-2 gap-4">
+              {items.slice(1).map((item) => {
+                const pct = Math.min(99, Math.max(45, Math.round(item.match_score * 100)))
+                const statusText = actionedIds[item.movie.id]
+
+                return (
+                  <div
+                    key={item.movie.id}
+                    className="rounded-3xl border border-zinc-800 bg-zinc-900/80 p-3.5 flex flex-col justify-between gap-3"
+                  >
+                    <div className="space-y-3">
+                      <MoviePosterArt movie={item.movie} />
+
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="px-2.5 py-1 rounded-full bg-indigo-500/15 border border-indigo-500/30 text-indigo-300 text-xs font-bold">
+                          Совпадение {pct}%
+                        </span>
+                        <span className="text-[11px] text-zinc-500">
+                          Нейросеть {Math.round(item.neural_score * 100)}%
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap gap-1.5">
+                        {item.reasons.map((r) => (
+                          <span
+                            key={r}
+                            className="px-2 py-0.5 rounded-md bg-emerald-500/10 border border-emerald-500/20 text-emerald-300 text-[11px]"
+                          >
+                            {r}
+                          </span>
+                        ))}
+                      </div>
+
+                      {item.movie.cast_members.length > 0 && (
+                        <p className="text-[11px] text-zinc-400 truncate">
+                          🎭 {item.movie.cast_members.slice(0, 3).join(', ')}
+                        </p>
+                      )}
+
+                      <p className="text-xs text-zinc-400 line-clamp-3">{item.movie.overview}</p>
+                    </div>
+
+                    {statusText ? (
+                      <div className="py-2 rounded-xl bg-zinc-800/80 text-center text-xs font-medium text-emerald-300">
+                        {statusText}
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-2 gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => void quickMark(item.movie.id, 'watchlist')}
+                          className="py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-300 text-xs font-semibold flex items-center justify-center gap-1"
+                        >
+                          <Bookmark className="w-3.5 h-3.5" />
+                          Хочу глянуть
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setRatingMovie(item.movie)}
+                          className="py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-semibold flex items-center justify-center gap-1"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          Оценить
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+          )}
         </div>
       )}
 

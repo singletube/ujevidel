@@ -71,15 +71,21 @@ def _compute_person_weights(
             directors[d] += sig * dir_boost
         for c in m.cinematographers or []:
             cinematographers[c] += sig * cin_boost
-        for a in (m.cast_members or [])[:5]:
+        for a in (m.cast_members or [])[:3]:
             actors[a] += sig * act_boost
         for g in m.genres or []:
             genres[g] += sig
 
         for c in liked_c:
-            criteria_w[c] += max(0.5, sig + 0.5)
+            if c.startswith("actor:"):
+                actors[c[6:]] += 1.5
+            else:
+                criteria_w[c] += max(0.5, sig + 0.5)
         for c in disliked_c:
-            criteria_w[c] -= 0.8
+            if c.startswith("actor:"):
+                actors[c[6:]] -= 1.5
+            else:
+                criteria_w[c] -= 0.8
 
     return directors, cinematographers, actors, genres, criteria_w
 
@@ -204,11 +210,14 @@ def _score_movie_for_user(
         if cinematographers_w.get(c, 0.0) > 0.3:
             person_bonus += 0.14
             reasons.append(f"Оператор {c}")
-    for a in (movie.cast_members or [])[:5]:
-        if actors_w.get(a, 0.0) > 0.3:
-            person_bonus += 0.08
-            reasons.append(f"В ролях: {a}")
+    for a in (movie.cast_members or [])[:3]:
+        aw = actors_w.get(a, 0.0)
+        if aw > 0.25:
+            person_bonus += 0.14
+            reasons.insert(0, f"В главной роли: {a}")
             break
+        elif aw < -0.4:
+            person_bonus -= 0.18
 
     genre_bonus = 0.0
     for g in movie.genres or []:
@@ -293,6 +302,8 @@ async def recommend_for_user(
     matched_candidates: list[RecommendationItemOut] = []
     fallback_candidates: list[RecommendationItemOut] = []
     for m in all_movies:
+        if "сериал" in (m.title_ru or "").lower():
+            continue
         if m.id in watched_ids:
             continue
         if min_kp is not None and (m.kp_rating or 0.0) < min_kp:
@@ -390,6 +401,8 @@ async def recommend_for_team(
 
     results = []
     for m in pool:
+        if "сериал" in (m.title_ru or "").lower():
+            continue
         if restrict_movie_ids is None:
             if not allow_rewatch and m.id in watched_by_any:
                 continue

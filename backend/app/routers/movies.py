@@ -24,31 +24,30 @@ from app.search_utils import fuzzy_search_movies
 router = APIRouter(prefix="/api/movies", tags=["movies"])
 
 
+def _is_valid_criterion(key: str) -> bool:
+    return key in CRITERIA_LABELS or (key.startswith("actor:") and len(key) > 6)
+
+
 def _compute_criteria_prompt(
     movie: Movie,
     payload: RateMovieRequest,
 ) -> str | None:
     """
-    Определяет, нужно ли спросить пользователя по тегам критериев:
-    - Если уже передал критерии — не спрашиваем повторно.
-    - Если статус не watched — не спрашиваем.
-    - Сравниваем оценку пользователя со средней оценкой фильма (КП/IMDb) или порогами >= 8 / <= 5.
+    Открывает шторку «Что понравилось / не понравилось» ТОЛЬКО когда оценка вне диапазона 4–7:
+    - > 7.0 -> "positive"
+    - < 4.0 -> "negative"
+    - 4.0..7.0 -> None (не спрашиваем)
     """
     if payload.status != "watched":
         return None
     if payload.liked_criteria or payload.disliked_criteria:
         return None
-
-    # Определяем условную числовую оценку (если только свайп без числа — не допрашиваем, либо только при явной оценке)
     if payload.score is None:
         return None
 
-    baseline_scores = [s for s in (movie.kp_rating, movie.imdb_rating) if s is not None]
-    baseline = sum(baseline_scores) / len(baseline_scores) if baseline_scores else 7.0
-
-    if payload.score >= 8.0 or (payload.score - baseline) >= 1.5:
+    if payload.score > 7.0:
         return "positive"
-    if payload.score <= 5.0 or (baseline - payload.score) >= 1.5:
+    if payload.score < 4.0:
         return "negative"
     return None
 
@@ -89,6 +88,7 @@ async def get_rating_deck(
 
     stmt = (
         select(Movie)
+        .where(~Movie.title_ru.ilike("%сериал%"))
         .where(Movie.id.not_in(rated_ids) if rated_ids else True)
         .order_by(
             desc(Movie.imdb_votes.is_not(None)),
@@ -197,14 +197,14 @@ async def rate_movie(
     if movie is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Фильм не найден")
 
-    # Валидируем ключи критериев (None означает "не трогать существующие при обновлении")
+    # Валидируем ключи критериев и актеров actor:<Name> (None означает "не трогать существующие при обновлении")
     valid_liked = (
-        [c for c in payload.liked_criteria if c in CRITERIA_LABELS]
+        [c for c in payload.liked_criteria if _is_valid_criterion(c)]
         if payload.liked_criteria is not None
         else None
     )
     valid_disliked = (
-        [c for c in payload.disliked_criteria if c in CRITERIA_LABELS]
+        [c for c in payload.disliked_criteria if _is_valid_criterion(c)]
         if payload.disliked_criteria is not None
         else None
     )

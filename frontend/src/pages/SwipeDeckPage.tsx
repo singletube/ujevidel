@@ -297,10 +297,17 @@ export function SwipeDeckPage() {
               </div>
 
               {currentMovie.cast_members.length > 0 && (
-                <p className="text-[11px] text-zinc-400 truncate">
-                  <span className="text-zinc-500">В ролях: </span>
-                  {currentMovie.cast_members.slice(0, 4).join(', ')}
-                </p>
+                <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                  <span className="text-[11px] text-zinc-500">В главных ролях:</span>
+                  {currentMovie.cast_members.slice(0, 3).map((actor) => (
+                    <span
+                      key={actor}
+                      className="px-2 py-0.5 rounded-md bg-zinc-950 border border-zinc-800 text-[11px] text-zinc-300"
+                    >
+                      🎭 {actor}
+                    </span>
+                  ))}
+                </div>
               )}
             </div>
 

@@ -68,6 +68,37 @@ export function CriteriaSheet({
         </div>
 
         <div className="max-h-[54vh] overflow-y-auto pr-1 space-y-3 my-3">
+          {movie.cast_members.length > 0 && (
+            <div>
+              <div className="text-[11px] uppercase tracking-wider text-zinc-500 font-semibold mb-1.5">
+                🎭 Актеры главных ролей
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {movie.cast_members.slice(0, 3).map((actor) => {
+                  const key = `actor:${actor}`
+                  const active = selected.includes(key)
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => toggle(key)}
+                      className={`px-2.5 py-1.5 rounded-xl text-xs font-medium border transition flex items-center gap-1.5 ${
+                        active
+                          ? isPositive
+                            ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                            : 'bg-rose-500/20 border-rose-400 text-rose-200'
+                          : 'bg-zinc-950 border-zinc-800 text-zinc-300 hover:border-zinc-700'
+                      }`}
+                    >
+                      <span>🎭</span>
+                      <span>{actor}</span>
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          )}
+
           {CRITERIA_GROUPS.map((group) => {
             const opts = CRITERIA_OPTIONS.filter((o) => o.group === group)
             return (

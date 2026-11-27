@@ -77,7 +77,7 @@ async def fuzzy_search_movies(
             conditions.append(directors_expr.ilike(f"%{st}%"))
             conditions.append(cast_expr.ilike(f"%{st}%"))
 
-    stmt = select(Movie).where(or_(*conditions))
+    stmt = select(Movie).where(or_(*conditions)).where(~Movie.title_ru.ilike("%сериал%"))
     if exclude_ids:
         stmt = stmt.where(Movie.id.not_in(exclude_ids))
 
@@ -87,8 +87,10 @@ async def fuzzy_search_movies(
     if not candidates:
         # Фоллбэк через триграммное сходство pg_trgm, если пользователь сильно опечатался
         try:
-            trgm_stmt = select(Movie).where(
-                func.word_similarity(norm_q, title_expr) > 0.25
+            trgm_stmt = (
+                select(Movie)
+                .where(func.word_similarity(norm_q, title_expr) > 0.25)
+                .where(~Movie.title_ru.ilike("%сериал%"))
             )
             if exclude_ids:
                 trgm_stmt = trgm_stmt.where(Movie.id.not_in(exclude_ids))
