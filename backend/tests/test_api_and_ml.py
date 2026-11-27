@@ -1,0 +1,167 @@
+import pytest
+import torch
+from httpx import ASGITransport, AsyncClient
+
+from app.database import engine, init_db
+from app.main import app
+from ml.models.two_tower import ITEM_EMB_DIM, MovieTwoTowerNet, VIBE_DIM
+from scripts.seed_movies import seed
+
+
+@pytest.fixture(scope="session", autouse=True)
+async def setup_db():
+    await init_db()
+    await seed()
+    await engine.dispose()
+    yield
+    await engine.dispose()
+
+
+async def _register(client: AsyncClient, username: str, email: str, name: str) -> tuple[str, int]:
+    res = await client.post(
+        "/api/auth/register",
+        json={
+            "username": username,
+            "email": email,
+            "display_name": name,
+            "password": "secret_password_123",
+        },
+    )
+    if res.status_code == 409:
+        res = await client.post(
+            "/api/auth/login",
+            json={"username_or_email": username, "password": "secret_password_123"},
+        )
+    assert res.status_code in (200, 201), res.text
+    data = res.json()
+    return data["access_token"], data["user"]["id"]
+
+
+def test_two_tower_forward_pass():
+    model = MovieTwoTowerNet(emb_dim=ITEM_EMB_DIM)
+    B, H = 2, 4
+    vibe = torch.randn(B, VIBE_DIM)
+    num = torch.randn(B, 11)
+    ent = torch.randint(0, 100, (B, 24))
+
+    h_emb = torch.randn(B, H, ITEM_EMB_DIM)
+    h_sig = torch.rand(B, H, 1) * 2 - 1
+    h_crit = torch.zeros(B, H, 7)
+    h_mask = torch.ones(B, H)
+
+    probs = model(vibe, num, ent, h_emb, h_sig, h_crit, h_mask)
+    assert probs.shape == (B,)
+    assert torch.all((probs >= 0.0) & (probs <= 1.0))
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_full_user_flow_vibe_and_team():
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        tok1, uid1 = await _register(client, "test_alex_1", "alex1@test.local", "Алексей")
+        tok2, uid2 = await _register(client, "test_maria_2", "maria2@test.local", "Мария")
+
+        h1 = {"Authorization": f"Bearer {tok1}"}
+        h2 = {"Authorization": f"Bearer {tok2}"}
+
+        # 1. Получаем колоду
+        deck_res = await client.get("/api/movies/deck?limit=15", headers=h1)
+        assert deck_res.status_code == 200
+        deck = deck_res.json()
+        assert len(deck) >= 10
+        first_movie = deck[0]
+        second_movie = deck[1]
+
+        # 2. Ставим 10/10 -> ожидаем ask_criteria_feedback == "positive"
+        r1 = await client.post(
+            f"/api/movies/{first_movie['id']}/rate",
+            headers=h1,
+            json={"status": "watched", "score": 10.0},
+        )
+        assert r1.status_code == 200
+        assert r1.json()["ask_criteria_feedback"] == "positive"
+
+        # Доотправляем критерии
+        r1_crit = await client.post(
+            f"/api/movies/{first_movie['id']}/rate",
+            headers=h1,
+            json={
+                "status": "watched",
+                "score": 10.0,
+                "liked_criteria": ["cinematography", "setting"],
+            },
+        )
+        assert r1_crit.status_code == 200
+        assert r1_crit.json()["ask_criteria_feedback"] is None
+
+        # 3. Ставим 2/10 -> ожидаем ask_criteria_feedback == "negative"
+        r2 = await client.post(
+            f"/api/movies/{second_movie['id']}/rate",
+            headers=h1,
+            json={"status": "watched", "score": 2.0},
+        )
+        assert r2.status_code == 200
+        assert r2.json()["ask_criteria_feedback"] == "negative"
+
+        # 4. Вайб-подбор "осенний мрачный детектив"
+        rec_res = await client.get(
+            "/api/recommendations/personal",
+            params={"q": "осенний мрачный детектив", "limit": 10},
+            headers=h1,
+        )
+        assert rec_res.status_code == 200
+        recs = rec_res.json()
+        assert len(recs) > 0
+        rec_ids = {item["movie"]["id"] for item in recs}
+        assert first_movie["id"] not in rec_ids
+        assert second_movie["id"] not in rec_ids
+
+        # 5. Тима: создание, вход второго участника, генерация и мэтч
+        t_create = await client.post(
+            "/api/teams",
+            headers=h1,
+            json={"name": "Пятничный просмотр", "vibe_prompt": "осенний триллер", "allow_rewatch": False},
+        )
+        assert t_create.status_code == 201
+        code = t_create.json()["code"]
+
+        t_join = await client.post(f"/api/teams/{code}/join", headers=h2)
+        assert t_join.status_code == 200
+        assert len(t_join.json()["members"]) == 2
+
+        t_gen = await client.post(
+            f"/api/teams/{code}/generate",
+            headers=h1,
+            json={"vibe_prompt": "осенний мрачный детектив", "allow_rewatch": False, "limit": 8},
+        )
+        assert t_gen.status_code == 200
+        cands = t_gen.json()["candidates"]
+        assert len(cands) >= 3
+        chosen_id = cands[0]["movie"]["id"]
+        assert chosen_id not in {first_movie["id"], second_movie["id"]}
+
+        v1 = await client.post(
+            f"/api/teams/{code}/vote",
+            headers=h1,
+            json={"movie_id": chosen_id, "vote": "like"},
+        )
+        assert v1.status_code == 200
+        assert v1.json()["status"] == "voting"
+
+        v2 = await client.post(
+            f"/api/teams/{code}/vote",
+            headers=h2,
+            json={"movie_id": chosen_id, "vote": "like"},
+        )
+        assert v2.status_code == 200
+        assert v2.json()["status"] == "matched"
+        assert v2.json()["matched_movie"]["id"] == chosen_id
+
+        # 6. Проверяем taste-profile и collection
+        prof = await client.get("/api/recommendations/taste-profile", headers=h1)
+        assert prof.status_code == 200
+        assert prof.json()["total_watched"] >= 2
+
+        col = await client.get("/api/movies/collection?status=watched", headers=h1)
+        assert col.status_code == 200
+        assert len(col.json()) >= 2

@@ -1,0 +1,28 @@
+from pathlib import Path
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+ROOT_DIR = Path(__file__).resolve().parents[2]
+ENV_PATH = ROOT_DIR / ".env"
+
+
+class Settings(BaseSettings):
+    database_url: str = "postgresql+asyncpg://ujevidel:ujevidel_dev@localhost:5432/ujevidel"
+    jwt_secret: str = "ujevidel-local-dev-secret-2026-change-in-prod"
+    jwt_algorithm: str = "HS256"
+    jwt_expire_minutes: int = 10080  # 7 дней
+
+    tmdb_api_key: str = ""
+    kinopoisk_api_key: str = ""
+    kinopoisk_dev_key: str = ""
+
+    use_hf_vibe_model: bool = False
+    hf_vibe_model_name: str = "intfloat/multilingual-e5-small"
+
+    model_config = SettingsConfigDict(
+        env_file=str(ENV_PATH) if ENV_PATH.exists() else None,
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+
+settings = Settings()

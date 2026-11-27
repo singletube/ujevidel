@@ -1,0 +1,149 @@
+import type {
+  AuthResponse,
+  CollectionItem,
+  Movie,
+  RateMovieResponse,
+  RecommendationItem,
+  TasteProfile,
+  TeamState,
+  User,
+} from './types'
+
+const TOKEN_KEY = 'ujevidel_token'
+
+export function getToken(): string | null {
+  return localStorage.getItem(TOKEN_KEY)
+}
+
+export function setToken(token: string | null): void {
+  if (token) {
+    localStorage.setItem(TOKEN_KEY, token)
+  } else {
+    localStorage.removeItem(TOKEN_KEY)
+  }
+}
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const token = getToken()
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...(init.headers as Record<string, string> | undefined),
+  }
+  if (token) {
+    headers.Authorization = `Bearer ${token}`
+  }
+
+  const res = await fetch(path, { ...init, headers })
+  if (!res.ok) {
+    let detail = `Ошибка ${res.status}`
+    try {
+      const data = await res.json()
+      if (data.detail) detail = data.detail
+    } catch {
+      // ignore
+    }
+    throw new Error(detail)
+  }
+  return res.json() as Promise<T>
+}
+
+export const api = {
+  register: (payload: {
+    username: string
+    email: string
+    display_name: string
+    password: string
+  }) =>
+    request<AuthResponse>('/api/auth/register', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  login: (payload: { username_or_email: string; password: string }) =>
+    request<AuthResponse>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  me: () => request<User>('/api/auth/me'),
+
+  getDeck: (limit = 20, search = '') =>
+    request<Movie[]>(
+      `/api/movies/deck?limit=${limit}&search=${encodeURIComponent(search)}`
+    ),
+
+  getCollection: (status?: string) =>
+    request<CollectionItem[]>(
+      `/api/movies/collection${status ? `?status=${encodeURIComponent(status)}` : ''}`
+    ),
+
+  rateMovie: (
+    movieId: number,
+    payload: {
+      status: 'watched' | 'watchlist' | 'not_watched'
+      quick_verdict?: 'like' | 'dislike' | null
+      score?: number | null
+      liked_criteria?: string[]
+      disliked_criteria?: string[]
+    }
+  ) =>
+    request<RateMovieResponse>(`/api/movies/${movieId}/rate`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  getPersonalRecommendations: (params: {
+    q?: string
+    min_kp?: string
+    min_imdb?: string
+    genre?: string
+    limit?: number
+  }) => {
+    const sp = new URLSearchParams()
+    if (params.q) sp.set('q', params.q)
+    if (params.min_kp) sp.set('min_kp', params.min_kp)
+    if (params.min_imdb) sp.set('min_imdb', params.min_imdb)
+    if (params.genre) sp.set('genre', params.genre)
+    sp.set('limit', String(params.limit ?? 15))
+    return request<RecommendationItem[]>(`/api/recommendations/personal?${sp.toString()}`)
+  },
+
+  getTasteProfile: () => request<TasteProfile>('/api/recommendations/taste-profile'),
+
+  retrainModel: () =>
+    request<{
+      status: string
+      trained: boolean
+      final_loss?: number
+      movies_updated?: number
+      device?: string
+    }>('/api/recommendations/retrain', { method: 'POST' }),
+
+  createTeam: (payload: { name: string; vibe_prompt: string; allow_rewatch: boolean }) =>
+    request<TeamState>('/api/teams', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  joinTeam: (code: string) =>
+    request<TeamState>(`/api/teams/${encodeURIComponent(code)}/join`, {
+      method: 'POST',
+    }),
+
+  getTeam: (code: string) => request<TeamState>(`/api/teams/${encodeURIComponent(code)}`),
+
+  generateTeamDeck: (
+    code: string,
+    payload: { vibe_prompt: string; allow_rewatch: boolean; limit?: number }
+  ) =>
+    request<TeamState>(`/api/teams/${encodeURIComponent(code)}/generate`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  voteTeamMovie: (code: string, payload: { movie_id: number; vote: 'like' | 'dislike' }) =>
+    request<TeamState>(`/api/teams/${encodeURIComponent(code)}/vote`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+}

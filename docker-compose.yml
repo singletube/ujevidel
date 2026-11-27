@@ -1,0 +1,23 @@
+name: ujevidel
+
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    container_name: ujevidel_pgvector
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ujevidel
+      POSTGRES_USER: ujevidel
+      POSTGRES_PASSWORD: ujevidel_dev
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ujevidel -d ujevidel"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  pgdata:

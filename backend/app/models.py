@@ -1,0 +1,150 @@
+from datetime import datetime, timezone
+from typing import Any
+
+from pgvector.sqlalchemy import Vector
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    DateTime,
+    Float,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.database import Base
+
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class User(Base):
+    __tablename__ = "users"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    username: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
+    email: Mapped[str] = mapped_column(String(255), unique=True, index=True, nullable=False)
+    display_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    avatar_color: Mapped[str] = mapped_column(String(20), default="#6366f1", nullable=False)
+    # Задел под связку с Telegram-ботом
+    telegram_id: Mapped[int | None] = mapped_column(BigInteger, unique=True, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    ratings: Mapped[list["UserRating"]] = relationship(back_populates="user", cascade="all, delete-orphan")
+
+
+class Movie(Base):
+    __tablename__ = "movies"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    imdb_id: Mapped[str | None] = mapped_column(String(20), unique=True, index=True, nullable=True)
+    tmdb_id: Mapped[int | None] = mapped_column(Integer, unique=True, index=True, nullable=True)
+    kp_id: Mapped[int | None] = mapped_column(Integer, unique=True, index=True, nullable=True)
+
+    title_ru: Mapped[str] = mapped_column(String(255), index=True, nullable=False)
+    title_orig: Mapped[str] = mapped_column(String(255), nullable=False)
+    release_year: Mapped[int] = mapped_column(Integer, index=True, nullable=False)
+    runtime_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    overview: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    poster_url: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    backdrop_url: Mapped[str | None] = mapped_column(String(512), nullable=True)
+
+    genres: Mapped[list[str]] = mapped_column(JSONB, default=list, nullable=False)
+    countries: Mapped[list[str]] = mapped_column(JSONB, default=list, nullable=False)
+    directors: Mapped[list[str]] = mapped_column(JSONB, default=list, nullable=False)
+    cinematographers: Mapped[list[str]] = mapped_column(JSONB, default=list, nullable=False)
+    cast_members: Mapped[list[str]] = mapped_column(JSONB, default=list, nullable=False)
+    keywords: Mapped[list[str]] = mapped_column(JSONB, default=list, nullable=False)
+
+    imdb_rating: Mapped[float | None] = mapped_column(Float, nullable=True)
+    imdb_votes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    kp_rating: Mapped[float | None] = mapped_column(Float, nullable=True)
+    kp_votes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+    # Вектор атмосферы/вайба (384d) для семантического поиска в pgvector
+    vibe_embedding: Mapped[list[float] | None] = mapped_column(Vector(384), nullable=True)
+    # Вектор фильма от нашей PyTorch Two-Tower нейросети (64d)
+    item_embedding: Mapped[list[float] | None] = mapped_column(Vector(64), nullable=True)
+    # Оценочный профиль критериев фильма (setting, acting, directing, cinematography, script, soundtrack, pacing)
+    criteria_profile: Mapped[dict[str, float]] = mapped_column(JSONB, default=dict, nullable=False)
+
+    ratings: Mapped[list["UserRating"]] = relationship(back_populates="movie", cascade="all, delete-orphan")
+
+
+class UserRating(Base):
+    __tablename__ = "user_ratings"
+    __table_args__ = (UniqueConstraint("user_id", "movie_id", name="uq_user_movie_rating"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False)
+    movie_id: Mapped[int] = mapped_column(ForeignKey("movies.id", ondelete="CASCADE"), index=True, nullable=False)
+
+    # watched | watchlist | not_watched
+    status: Mapped[str] = mapped_column(String(24), default="watched", nullable=False)
+    # like | dislike | null
+    quick_verdict: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    # Числовая оценка 1.0 - 10.0
+    score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # Теги критериев, которые особенно понравились / не понравились
+    liked_criteria: Mapped[list[str]] = mapped_column(JSONB, default=list, nullable=False)
+    disliked_criteria: Mapped[list[str]] = mapped_column(JSONB, default=list, nullable=False)
+
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+    user: Mapped["User"] = relationship(back_populates="ratings")
+    movie: Mapped["Movie"] = relationship(back_populates="ratings")
+
+
+class Team(Base):
+    __tablename__ = "teams"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    code: Mapped[str] = mapped_column(String(12), unique=True, index=True, nullable=False)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    host_user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    vibe_prompt: Mapped[str] = mapped_column(String(255), default="", nullable=False)
+    allow_rewatch: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    # lobby | voting | matched
+    status: Mapped[str] = mapped_column(String(24), default="lobby", nullable=False)
+    matched_movie_id: Mapped[int | None] = mapped_column(ForeignKey("movies.id", ondelete="SET NULL"), nullable=True)
+    candidate_movie_ids: Mapped[list[int]] = mapped_column(JSONB, default=list, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    members: Mapped[list["TeamMember"]] = relationship(back_populates="team", cascade="all, delete-orphan")
+    votes: Mapped[list["TeamVote"]] = relationship(back_populates="team", cascade="all, delete-orphan")
+
+
+class TeamMember(Base):
+    __tablename__ = "team_members"
+    __table_args__ = (UniqueConstraint("team_id", "user_id", name="uq_team_member"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    team_id: Mapped[int] = mapped_column(ForeignKey("teams.id", ondelete="CASCADE"), index=True, nullable=False)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False)
+    joined_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    team: Mapped["Team"] = relationship(back_populates="members")
+    user: Mapped["User"] = relationship()
+
+
+class TeamVote(Base):
+    __tablename__ = "team_votes"
+    __table_args__ = (UniqueConstraint("team_id", "user_id", "movie_id", name="uq_team_vote"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    team_id: Mapped[int] = mapped_column(ForeignKey("teams.id", ondelete="CASCADE"), index=True, nullable=False)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False)
+    movie_id: Mapped[int] = mapped_column(ForeignKey("movies.id", ondelete="CASCADE"), index=True, nullable=False)
+    # like | dislike
+    vote: Mapped[str] = mapped_column(String(16), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    team: Mapped["Team"] = relationship(back_populates="votes")
