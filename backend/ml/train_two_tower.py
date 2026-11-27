@@ -172,7 +172,13 @@ async def train_and_update_embeddings(db: AsyncSession, epochs: int = 15) -> dic
             label = 1.0 if t_sig >= 0.1 else 0.0
             real_samples.append({"hist_full": hist_pairs, "target": movie_map[target_r.movie_id], "label": label})
 
-    synth_samples = _build_synthetic_episodes(movies, movie_feats, episodes=180)
+    # Ограничиваем пул для синтетических эпизодов топ-300 фильмами, чтобы не делать O(N^2) на 2500+ фильмах
+    top_movies = sorted(
+        movies,
+        key=lambda m: (m.kp_votes or 0) + (m.imdb_votes or 0),
+        reverse=True,
+    )[:300]
+    synth_samples = _build_synthetic_episodes(top_movies, movie_feats, episodes=180)
 
     model = MovieTwoTowerNet(emb_dim=ITEM_EMB_DIM).to(device)
     if CHECKPOINT_PATH.exists():
@@ -276,13 +282,14 @@ async def train_and_update_embeddings(db: AsyncSession, epochs: int = 15) -> dic
 
     model.eval()
     with torch.no_grad():
-        all_v = torch.tensor([movie_feats[m.id][0] for m in movies], dtype=torch.float32, device=device)
-        all_n = torch.tensor([movie_feats[m.id][1] for m in movies], dtype=torch.float32, device=device)
-        all_e = torch.tensor([movie_feats[m.id][2] for m in movies], dtype=torch.long, device=device)
-        embs = model.encode_movie(all_v, all_n, all_e).cpu().numpy()
-
-    for idx, m in enumerate(movies):
-        m.item_embedding = embs[idx].tolist()
+        for start in range(0, len(movies), 512):
+            chunk = movies[start : start + 512]
+            all_v = torch.tensor([movie_feats[m.id][0] for m in chunk], dtype=torch.float32, device=device)
+            all_n = torch.tensor([movie_feats[m.id][1] for m in chunk], dtype=torch.float32, device=device)
+            all_e = torch.tensor([movie_feats[m.id][2] for m in chunk], dtype=torch.long, device=device)
+            embs = model.encode_movie(all_v, all_n, all_e).cpu().numpy()
+            for idx, m in enumerate(chunk):
+                m.item_embedding = embs[idx].tolist()
 
     await db.commit()
     return {

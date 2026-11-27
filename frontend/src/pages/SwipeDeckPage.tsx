@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { AnimatePresence, motion, type PanInfo } from 'framer-motion'
-import { Bookmark, EyeOff, Pencil, RotateCcw, Search, ThumbsDown, ThumbsUp } from 'lucide-react'
+import { Bookmark, EyeOff, KeyRound, Pencil, RotateCcw, Search, ThumbsDown, ThumbsUp, X } from 'lucide-react'
 import { api } from '../api'
 import { CriteriaSheet } from '../components/CriteriaSheet'
 import { EditRatingModal } from '../components/EditRatingModal'
@@ -18,6 +18,9 @@ export function SwipeDeckPage() {
   } | null>(null)
   const [lastRated, setLastRated] = useState<{ movie: Movie; rating: UserRating } | null>(null)
   const [editingLast, setEditingLast] = useState(false)
+  const [kpConfigured, setKpConfigured] = useState<boolean>(true)
+  const [kpKeyInput, setKpKeyInput] = useState('')
+  const [kpKeyError, setKpKeyError] = useState<string | null>(null)
   const [toast, setToast] = useState<string | null>(null)
 
   const loadDeck = async (q = search) => {
@@ -32,6 +35,7 @@ export function SwipeDeckPage() {
 
   useEffect(() => {
     void loadDeck('')
+    api.getKpStatus().then((r) => setKpConfigured(r.configured)).catch(() => {})
   }, [])
 
   const currentMovie = deck[0] ?? null
@@ -128,9 +132,22 @@ export function SwipeDeckPage() {
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Найти фильм, чтобы оценить..."
-            className="w-full rounded-xl bg-zinc-900 border border-zinc-800 pl-9 pr-3 py-2 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-indigo-500"
+            placeholder="Найти фильм (название, актер, режиссер)..."
+            className="w-full rounded-xl bg-zinc-900 border border-zinc-800 pl-9 pr-8 py-2 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-indigo-500"
           />
+          {search && (
+            <button
+              type="button"
+              onClick={() => {
+                setSearch('')
+                void loadDeck('')
+              }}
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-200"
+              title="Очистить"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
         </div>
         <button
           type="submit"
@@ -167,11 +184,56 @@ export function SwipeDeckPage() {
           Загружаем фильмы...
         </div>
       ) : !currentMovie ? (
-        <div className="h-[380px] rounded-3xl border border-zinc-800 bg-zinc-900/60 p-6 flex flex-col items-center justify-center text-center">
-          <p className="text-lg font-bold text-white mb-2">В этой колоде все фильмы размечены!</p>
-          <p className="text-sm text-zinc-400 mb-5">
-            Сбросьте поиск или перейдите во вкладку «Подобрать» — нейросеть уже готова советовать.
+        <div className="rounded-3xl border border-zinc-800 bg-zinc-900/60 p-6 flex flex-col items-center justify-center text-center space-y-4">
+          <p className="text-lg font-bold text-white">
+            {search.trim()
+              ? `По запросу «${search}» ничего не найдено среди неоцененных`
+              : 'В этой колоде все фильмы размечены!'}
           </p>
+          <p className="text-sm text-zinc-400">
+            {search.trim()
+              ? 'Возможно, фильм уже есть в вашей коллекции в Профиле, либо его еще нет в локальной базе.'
+              : 'Сбросьте поиск или перейдите во вкладку «Подобрать» — нейросеть уже готова советовать.'}
+          </p>
+
+          {search.trim() && !kpConfigured && (
+            <div className="w-full max-w-sm rounded-2xl bg-zinc-950 border border-zinc-800 p-3.5 text-left space-y-2">
+              <div className="text-xs font-semibold text-indigo-300 flex items-center gap-1.5">
+                <KeyRound className="w-3.5 h-3.5" />
+                Подключить авто-поиск по всему Кинопоиску
+              </div>
+              <p className="text-[11px] text-zinc-400">
+                Вставьте бесплатный ключ с kinopoiskapiunofficial.tech, чтобы искать любые редкие фильмы автоматически:
+              </p>
+              <div className="flex gap-1.5">
+                <input
+                  type="text"
+                  value={kpKeyInput}
+                  onChange={(e) => setKpKeyInput(e.target.value)}
+                  placeholder="API ключ..."
+                  className="flex-1 rounded-lg bg-zinc-900 border border-zinc-800 px-2.5 py-1.5 text-xs text-white"
+                />
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setKpKeyError(null)
+                    try {
+                      await api.saveKpKey(kpKeyInput, 'unofficial')
+                      setKpConfigured(true)
+                      await loadDeck(search)
+                    } catch (err) {
+                      setKpKeyError(err instanceof Error ? err.message : 'Ошибка ключа')
+                    }
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold"
+                >
+                  Сохранить
+                </button>
+              </div>
+              {kpKeyError && <p className="text-[11px] text-rose-400">{kpKeyError}</p>}
+            </div>
+          )}
+
           <button
             type="button"
             onClick={() => {

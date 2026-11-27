@@ -45,9 +45,9 @@ export function MoviePosterArt({ movie }: { movie: Movie }) {
         />
       )}
 
-      <div className="relative z-10 flex gap-3.5 items-stretch">
+      <div className="relative z-10 flex gap-3 items-stretch">
         {/* Постер 2:3 с Кинопоиска */}
-        <div className="w-28 sm:w-32 aspect-[2/3] shrink-0 rounded-xl overflow-hidden bg-zinc-950/90 border border-zinc-700/60 shadow-xl flex items-center justify-center">
+        <div className="w-24 sm:w-28 aspect-[2/3] shrink-0 rounded-xl overflow-hidden bg-zinc-950/90 border border-zinc-700/60 shadow-xl flex items-center justify-center">
           {activeUrl ? (
             <img
               src={activeUrl}
@@ -78,7 +78,7 @@ export function MoviePosterArt({ movie }: { movie: Movie }) {
               )}
             </div>
 
-            <h2 className="text-lg sm:text-xl font-extrabold text-white leading-snug line-clamp-2 drop-shadow">
+            <h2 className="text-base sm:text-lg font-extrabold text-white leading-tight break-words line-clamp-3 drop-shadow">
               {movie.title_ru}
             </h2>
             <p className="text-xs text-zinc-400 mt-0.5 truncate">{movie.title_orig}</p>

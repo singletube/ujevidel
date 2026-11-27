@@ -6,10 +6,10 @@ import { MoviePosterArt } from '../components/MoviePosterArt'
 import type { Movie, RecommendationItem } from '../types'
 
 const VIBE_PRESETS = [
+  'новогодний и уютный',
   'осенний, мрачный детектив',
   'неонуар и саундтрек',
   'космос и философия',
-  'уютный вечер, добрый',
   'психологический триллер с твистом',
 ]
 

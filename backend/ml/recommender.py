@@ -8,10 +8,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Movie, UserRating
 from app.schemas import CRITERIA_LABELS, MovieOut, RecommendationItemOut, TasteProfileOut, TasteStatItem
+from app.search_utils import extract_stems, normalize_ru
 from ml.device import get_compute_device, get_device_label
 from ml.models.two_tower import ITEM_EMB_DIM, NUM_CRITERIA, MovieTwoTowerNet
 from ml.train_two_tower import CHECKPOINT_PATH, MAX_HISTORY, movie_to_tensors, rating_to_signal
-from ml.vibe_encoder import encode_vibe_text
+from ml.vibe_encoder import VIBE_CONCEPTS, encode_vibe_text
 
 
 @lru_cache(maxsize=1)
@@ -145,9 +146,11 @@ def _score_movie_for_user(
     actors_w: dict[str, float],
     genres_w: dict[str, float],
     criteria_w: dict[str, float],
-) -> tuple[float, float, float, list[str]]:
+    query_stems: list[str] | None = None,
+    active_concepts: list[int] | None = None,
+) -> tuple[float, float, float, list[str], bool]:
     """
-    Возвращает (итоговый_скор, vibe_similarity, neural_score, список_причин).
+    Возвращает (итоговый_скор, vibe_similarity, neural_score, список_причин, vibe_matched).
     """
     reasons: list[str] = []
 
@@ -161,16 +164,35 @@ def _score_movie_for_user(
         item_vec = np.asarray(movie.item_embedding, dtype=np.float32)
         cos_sim = float(np.dot(user_vec, item_vec))
         neural_score = float(1.0 / (1.0 + np.exp(-3.5 * cos_sim)))
-        if neural_score >= 0.68:
-            reasons.append("Высокое совпадение с вашей нейросетью вкуса")
 
-    # 3. Вайб-сходство
+    # 3. Вайб-сходство + проверка прямого попадания по концептам и стеммам
     vibe_sim = 0.0
+    vibe_matched = vibe_query_vec is None
     if vibe_query_vec is not None and movie.vibe_embedding is not None:
         mv = np.asarray(movie.vibe_embedding, dtype=np.float32)
         vibe_sim = max(0.0, float(np.dot(vibe_query_vec, mv)))
-        if vibe_sim >= 0.22:
+
+        concept_hits = 0
+        if active_concepts:
+            concept_hits = sum(1 for idx in active_concepts if mv[idx] > 0.05)
+
+        stem_hits = 0
+        if query_stems:
+            hay = normalize_ru(
+                " ".join(
+                    [movie.title_ru, movie.title_orig, movie.overview]
+                    + list(movie.genres or [])
+                    + list(movie.keywords or [])
+                )
+            )
+            stem_hits = sum(1 for st in query_stems if st in hay)
+
+        if concept_hits > 0 or stem_hits > 0 or vibe_sim >= 0.25:
+            vibe_matched = True
             reasons.append("Точное попадание в нужную атмосферу")
+
+    if neural_score >= 0.68 and (vibe_query_vec is None or vibe_matched):
+        reasons.append("Высокое совпадение с вашей нейросетью вкуса")
 
     # 4. Граф персон и критериев
     person_bonus = 0.0
@@ -207,11 +229,13 @@ def _score_movie_for_user(
 
     if vibe_query_vec is not None:
         final_score = (
-            0.48 * vibe_sim
-            + 0.25 * neural_score
-            + 0.17 * quality
-            + min(0.25, person_bonus + genre_bonus + crit_bonus)
+            0.58 * vibe_sim
+            + 0.22 * neural_score
+            + 0.12 * quality
+            + min(0.18, person_bonus + genre_bonus + crit_bonus)
         )
+        if not vibe_matched:
+            final_score *= 0.08
     else:
         final_score = (
             0.42 * neural_score
@@ -225,7 +249,7 @@ def _score_movie_for_user(
         else:
             reasons.append("Хорошо расширяет ваш кинопрофиль")
 
-    return round(final_score, 4), round(vibe_sim, 4), round(neural_score, 4), reasons[:3]
+    return round(final_score, 4), round(vibe_sim, 4), round(neural_score, 4), reasons[:3], vibe_matched
 
 
 async def recommend_for_user(
@@ -259,8 +283,15 @@ async def recommend_for_user(
         if vibe_query.strip()
         else None
     )
+    query_stems = extract_stems(vibe_query) if vibe_vec is not None else None
+    active_concepts = (
+        [i for i in range(len(VIBE_CONCEPTS)) if vibe_vec[i] > 0.05]
+        if vibe_vec is not None
+        else None
+    )
 
-    candidates: list[RecommendationItemOut] = []
+    matched_candidates: list[RecommendationItemOut] = []
+    fallback_candidates: list[RecommendationItemOut] = []
     for m in all_movies:
         if m.id in watched_ids:
             continue
@@ -275,7 +306,7 @@ async def recommend_for_user(
         if year_to is not None and m.release_year > year_to:
             continue
 
-        score, v_sim, n_score, reasons = _score_movie_for_user(
+        score, v_sim, n_score, reasons, v_matched = _score_movie_for_user(
             movie=m,
             user_vec=user_vec,
             vibe_query_vec=vibe_vec,
@@ -284,19 +315,26 @@ async def recommend_for_user(
             actors_w=actors_w,
             genres_w=genres_w,
             criteria_w=criteria_w,
+            query_stems=query_stems,
+            active_concepts=active_concepts,
         )
-        candidates.append(
-            RecommendationItemOut(
-                movie=MovieOut.model_validate(m),
-                match_score=score,
-                vibe_similarity=v_sim,
-                neural_score=n_score,
-                reasons=reasons,
-            )
+        rec = RecommendationItemOut(
+            movie=MovieOut.model_validate(m),
+            match_score=score,
+            vibe_similarity=v_sim,
+            neural_score=n_score,
+            reasons=reasons,
         )
+        if v_matched:
+            matched_candidates.append(rec)
+        else:
+            fallback_candidates.append(rec)
 
-    candidates.sort(key=lambda x: x.match_score, reverse=True)
-    return candidates[:limit]
+    matched_candidates.sort(key=lambda x: x.match_score, reverse=True)
+    if len(matched_candidates) >= 3 or vibe_vec is None:
+        return matched_candidates[:limit]
+    fallback_candidates.sort(key=lambda x: x.match_score, reverse=True)
+    return (matched_candidates + fallback_candidates)[:limit]
 
 
 async def recommend_for_team(
@@ -362,7 +400,7 @@ async def recommend_for_team(
         merged_reasons: list[str] = []
         for uid in user_ids:
             u_vec, d_w, c_w, a_w, g_w, cr_w = user_profiles[uid]
-            sc, _, _, rs = _score_movie_for_user(
+            sc, _, _, rs, _ = _score_movie_for_user(
                 movie=m,
                 user_vec=u_vec,
                 vibe_query_vec=vibe_vec,

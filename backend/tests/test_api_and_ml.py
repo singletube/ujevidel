@@ -193,3 +193,50 @@ async def test_full_user_flow_vibe_and_team():
         del_res = await client.delete(f"/api/movies/{second_movie['id']}/rate", headers=h1)
         assert del_res.status_code == 200
         assert del_res.json()["status"] == "deleted"
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_large_db_fuzzy_search_and_new_year_vibe():
+    from sqlalchemy import func, select
+    from app.database import AsyncSessionLocal
+    from app.models import Movie
+
+    async with AsyncSessionLocal() as db:
+        count_res = await db.execute(select(func.count()).select_from(Movie))
+        total_movies = count_res.scalar_one()
+        assert total_movies >= 1000, f"Ожидалось >= 1000 фильмов, получено {total_movies}"
+
+        mystic_res = await db.execute(select(Movie).where(Movie.imdb_id == "tt0327056"))
+        mystic = mystic_res.scalar_one()
+        assert mystic.kp_id == 3730
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        tok, _ = await _register(client, "test_search_user", "search@test.local", "Искатель")
+        headers = {"Authorization": f"Bearer {tok}"}
+
+        # Нечеткий поиск с перестановкой слов и е вместо ё
+        f_res = await client.get(
+            "/api/movies/deck",
+            params={"search": "как леха чеснок вез витьку штыря", "limit": 10},
+            headers=headers,
+        )
+        assert f_res.status_code == 200
+        titles = [m["title_ru"] for m in f_res.json()]
+        assert any("Витька Чеснок" in t for t in titles), f"Не найден Витька Чеснок: {titles}"
+
+        # Поиск по вайбу "новогодний" не должен выдавать Дюну или Прибытие
+        ny_res = await client.get(
+            "/api/recommendations/personal",
+            params={"q": "новогодний", "limit": 10},
+            headers=headers,
+        )
+        assert ny_res.status_code == 200
+        ny_titles = [item["movie"]["title_ru"] for item in ny_res.json()[:5]]
+        assert not any(t in ("Дюна", "Дюна: Часть вторая", "Прибытие", "Одержимость") for t in ny_titles), (
+            f"Нерелевантные фильмы в новогоднем поиске: {ny_titles}"
+        )
+        assert any(
+            any(k in t.lower() for k in ("один дома", "ирония судьбы", "клаус", "чародеи", "гринч", "реальная любовь", "новогод", "елки", "ёлки"))
+            for t in ny_titles
+        ), f"В топ-5 не найдены новогодние фильмы: {ny_titles}"

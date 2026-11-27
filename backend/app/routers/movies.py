@@ -1,13 +1,15 @@
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import RedirectResponse
+from pydantic import BaseModel, Field
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.auth import get_current_user
-from app.config import settings
+from app.config import ENV_PATH, settings
 from app.database import get_db
+from app.kp_client import search_and_import_from_kp
 from app.models import Movie, User, UserRating
 from app.schemas import (
     CRITERIA_LABELS,
@@ -17,6 +19,7 @@ from app.schemas import (
     RateMovieResponse,
     UserRatingOut,
 )
+from app.search_utils import fuzzy_search_movies
 
 router = APIRouter(prefix="/api/movies", tags=["movies"])
 
@@ -59,25 +62,101 @@ async def get_rating_deck(
 ):
     """
     Возвращает стопку фильмов, которые пользователь еще не оценивал и не отмечал.
+    При передаче search используется умный нечеткий поиск (устойчивый к ё/е, падежам и перестановке слов),
+    а при малом числе совпадений — авто-импорт из API Кинопоиска (если задан ключ).
     """
-    rated_subq = select(UserRating.movie_id).where(UserRating.user_id == current_user.id)
-    stmt = select(Movie).where(Movie.id.not_in(rated_subq))
+    rated_res = await db.execute(
+        select(UserRating.movie_id).where(UserRating.user_id == current_user.id)
+    )
+    rated_ids = set(rated_res.scalars().all())
 
     if search.strip():
-        q = f"%{search.strip()}%"
-        stmt = stmt.where(
-            (Movie.title_ru.ilike(q)) | (Movie.title_orig.ilike(q))
+        movies = await fuzzy_search_movies(
+            db=db,
+            query=search,
+            exclude_ids=rated_ids,
+            limit=limit,
         )
+        if len(movies) < 3 and (settings.kinopoisk_api_key or settings.kinopoisk_dev_key):
+            await search_and_import_from_kp(db=db, query=search, limit=8)
+            movies = await fuzzy_search_movies(
+                db=db,
+                query=search,
+                exclude_ids=rated_ids,
+                limit=limit,
+            )
+        return [MovieOut.model_validate(m) for m in movies]
 
-    stmt = stmt.order_by(
-        desc(Movie.imdb_votes.is_not(None)),
-        desc(Movie.imdb_votes),
-        desc(Movie.imdb_rating),
-    ).limit(limit)
+    stmt = (
+        select(Movie)
+        .where(Movie.id.not_in(rated_ids) if rated_ids else True)
+        .order_by(
+            desc(Movie.imdb_votes.is_not(None)),
+            desc(Movie.imdb_votes),
+            desc(Movie.imdb_rating),
+        )
+        .limit(limit)
+    )
 
     result = await db.execute(stmt)
     movies = result.scalars().all()
     return [MovieOut.model_validate(m) for m in movies]
+
+
+class KpKeyRequest(BaseModel):
+    api_key: str = Field(min_length=8, max_length=200)
+    provider: str = Field(default="unofficial")
+
+
+@router.get("/kp-status")
+async def get_kp_status():
+    return {"configured": bool(settings.kinopoisk_api_key or settings.kinopoisk_dev_key)}
+
+
+@router.post("/kp-key")
+async def save_kp_key(
+    payload: KpKeyRequest,
+    current_user: User = Depends(get_current_user),
+):
+    key = payload.api_key.strip()
+    env_var = "KINOPOISK_DEV_KEY" if payload.provider == "dev" else "KINOPOISK_API_KEY"
+    # Проверяем валидность ключа тестовым запросом
+    async with httpx.AsyncClient(timeout=8.0) as client:
+        if payload.provider == "dev":
+            r = await client.get(
+                "https://api.kinopoisk.dev/v1.4/movie/search",
+                headers={"X-API-KEY": key},
+                params={"query": "Брат", "limit": 1},
+            )
+            settings.kinopoisk_dev_key = key
+        else:
+            r = await client.get(
+                "https://kinopoiskapiunofficial.tech/api/v2.1/films/search-by-keyword",
+                headers={"X-API-KEY": key},
+                params={"keyword": "Брат", "page": 1},
+            )
+            settings.kinopoisk_api_key = key
+        if r.status_code in (401, 403):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="API-ключ Кинопоиска не принят (401/403)",
+            )
+
+    if ENV_PATH.exists():
+        lines = ENV_PATH.read_text(encoding="utf-8").splitlines()
+        updated = False
+        new_lines = []
+        for line in lines:
+            if line.startswith(f"{env_var}="):
+                new_lines.append(f"{env_var}={key}")
+                updated = True
+            else:
+                new_lines.append(line)
+        if not updated:
+            new_lines.append(f"{env_var}={key}")
+        ENV_PATH.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+
+    return {"status": "ok", "configured": True}
 
 
 @router.get("/collection", response_model=list[CollectionItemOut])

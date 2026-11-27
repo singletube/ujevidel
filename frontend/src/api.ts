@@ -98,6 +98,14 @@ export const api = {
       method: 'DELETE',
     }),
 
+  getKpStatus: () => request<{ configured: boolean }>('/api/movies/kp-status'),
+
+  saveKpKey: (api_key: string, provider: 'unofficial' | 'dev' = 'unofficial') =>
+    request<{ status: string; configured: boolean }>('/api/movies/kp-key', {
+      method: 'POST',
+      body: JSON.stringify({ api_key, provider }),
+    }),
+
   getPersonalRecommendations: (params: {
     q?: string
     min_kp?: string
