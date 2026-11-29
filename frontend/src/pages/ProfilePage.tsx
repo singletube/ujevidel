@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Brain, LogOut, Pencil, RefreshCw, Search } from 'lucide-react'
 import { api } from '../api'
 import { EditRatingModal } from '../components/EditRatingModal'
+import { FavoriteActorsCard } from '../components/FavoriteActorsCard'
 import { getMoviePosterCandidates } from '../components/MoviePosterArt'
 import { CRITERIA_OPTIONS, type CollectionItem, type TasteProfile, type User } from '../types'
 
@@ -165,6 +166,8 @@ export function ProfilePage({ user, onLogout }: ProfilePageProps) {
           )}
         </div>
       )}
+
+      <FavoriteActorsCard />
 
       <div className="rounded-3xl border border-zinc-800 bg-zinc-900/80 p-4 space-y-3">
         <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-zinc-950 border border-zinc-800">

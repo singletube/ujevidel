@@ -171,6 +171,11 @@ export function DiscoverPage() {
                     <span className="px-2.5 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs font-bold">
                       Совпадение {topPct}%
                     </span>
+                    {top.favorite_actor_hits > 0 && (
+                      <span className="px-2 py-1 rounded-full bg-rose-500/15 border border-rose-500/30 text-rose-300 text-[11px] font-bold">
+                        ❤️ Любимый актер
+                      </span>
+                    )}
                     <span className="text-[11px] text-zinc-400 hidden sm:inline">
                       Нейросеть {Math.round(top.neural_score * 100)}%
                     </span>
@@ -253,9 +258,16 @@ export function DiscoverPage() {
                       <MoviePosterArt movie={item.movie} />
 
                       <div className="flex items-center justify-between gap-2">
-                        <span className="px-2.5 py-1 rounded-full bg-indigo-500/15 border border-indigo-500/30 text-indigo-300 text-xs font-bold">
-                          Совпадение {pct}%
-                        </span>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="px-2.5 py-1 rounded-full bg-indigo-500/15 border border-indigo-500/30 text-indigo-300 text-xs font-bold">
+                            Совпадение {pct}%
+                          </span>
+                          {item.favorite_actor_hits > 0 && (
+                            <span className="px-2 py-1 rounded-full bg-rose-500/15 border border-rose-500/30 text-rose-300 text-[10px] font-bold">
+                              ❤️ Любимый актер
+                            </span>
+                          )}
+                        </div>
                         <span className="text-[11px] text-zinc-500">
                           Нейросеть {Math.round(item.neural_score * 100)}%
                         </span>

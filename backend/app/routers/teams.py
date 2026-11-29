@@ -127,6 +127,7 @@ async def _build_team_state(db: AsyncSession, team: Team) -> TeamStateOut:
                     min_user_score=sc.get("min_user_score", 0.6),
                     mean_user_score=sc.get("mean_user_score", 0.75),
                     reasons=sc.get("reasons", ["Подходит команде"]),
+                    favorite_actor_hits=sc.get("favorite_actor_hits", 0),
                     liked_by_user_ids=likes_by_movie[mid],
                     disliked_by_user_ids=dislikes_by_movie[mid],
                 )

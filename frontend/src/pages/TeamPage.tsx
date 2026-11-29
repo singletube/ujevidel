@@ -239,12 +239,19 @@ export function TeamPage({ currentUser }: { currentUser: User }) {
                 className="rounded-3xl border border-zinc-800 bg-zinc-900/80 p-3.5 space-y-3"
               >
                 <MoviePosterArt movie={cand.movie} />
-                <div className="flex items-center justify-between text-xs">
+                <div className="flex items-center justify-between gap-2 text-xs flex-wrap">
                   <span className="text-indigo-300 font-bold">
                     TeamScore: {Math.round(cand.team_score * 100)}% (мин. {Math.round(cand.min_user_score * 100)}%)
                   </span>
-                  <span className="text-zinc-400">
-                    Лайков: {cand.liked_by_user_ids.length}/{team.members.length}
+                  <span className="flex items-center gap-1.5">
+                    {cand.favorite_actor_hits > 0 && (
+                      <span className="px-2 py-0.5 rounded-full bg-rose-500/15 border border-rose-500/30 text-rose-300 text-[10px] font-bold">
+                        ❤️ Любимый актер
+                      </span>
+                    )}
+                    <span className="text-zinc-400">
+                      Лайков: {cand.liked_by_user_ids.length}/{team.members.length}
+                    </span>
                   </span>
                 </div>
 

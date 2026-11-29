@@ -60,6 +60,73 @@ def test_two_tower_forward_pass():
     assert torch.all((probs >= 0.0) & (probs <= 1.0))
 
 
+def test_favorite_actor_bonus_and_tiebreak():
+    from app.models import Movie
+    from ml.models.two_tower import CRITERIA_ORDER
+    from ml.recommender import _rank_key, _score_movie_for_user
+    from ml.train_two_tower import rating_to_signal
+
+    movie = Movie(
+        id=999,
+        title_ru="Тестовый фильм",
+        title_orig="Test Movie",
+        release_year=2000,
+        overview="",
+        genres=["Драма"],
+        countries=[],
+        directors=[],
+        cinematographers=[],
+        cast_members=["Тим Роббинс"],
+        keywords=[],
+        criteria_profile={},
+    )
+
+    base = _score_movie_for_user(movie, None, None, {}, {}, {}, {}, {})
+    fav = _score_movie_for_user(
+        movie, None, None, {}, {}, {}, {}, {}, favorite_actors={"тим роббинс"}
+    )
+    assert base[5] == 0
+    assert fav[5] == 1
+    assert fav[0] > base[0]
+    assert any("Любимый актёр" in reason for reason in fav[3])
+
+    # При равном отображаемом проценте фильм с любимым актером должен идти выше
+    class _Rec:
+        def __init__(self, score: float, hits: int) -> None:
+            self.match_score = score
+            self.favorite_actor_hits = hits
+
+    ordered = sorted([_Rec(0.724, 0), _Rec(0.721, 2)], key=_rank_key, reverse=True)
+    assert ordered[0].favorite_actor_hits == 2
+
+    # Тег actor:<Имя> попадает в критерии нейросети через «Актерскую игру»
+    rating = type(
+        "R",
+        (),
+        {
+            "score": 8.0,
+            "quick_verdict": "like",
+            "liked_criteria": ["actor:Тим Роббинс"],
+            "disliked_criteria": [],
+        },
+    )()
+    _, crit_vec = rating_to_signal(rating)
+    assert crit_vec[CRITERIA_ORDER.index("acting")] == 1.0
+    assert crit_vec[CRITERIA_ORDER.index("characters")] == 1.0
+
+
+def test_actor_name_matching_handles_transliteration():
+    from app.actor_photos import _name_matches
+
+    # Википедия пишет «Фримен», в базе фильмов — «Фриман»
+    assert _name_matches("Фримен, Морган", "Морган Фриман")
+    assert _name_matches("Роббинс, Тим", "Тим Роббинс")
+    assert _name_matches("Ди Каприо, Леонардо", "Леонардо ДиКаприо")
+    # Чужой человек не должен пройти проверку
+    assert not _name_matches("Берк, Билли (актёр)", "Морган Фриман")
+    assert not _name_matches("Тим Бертон", "Тим Роббинс")
+
+
 @pytest.mark.asyncio(loop_scope="session")
 async def test_full_user_flow_vibe_and_team():
     transport = ASGITransport(app=app)

@@ -65,7 +65,21 @@ export interface RecommendationItem {
   match_score: number
   vibe_similarity: number
   neural_score: number
+  favorite_actor_hits: number
   reasons: string[]
+}
+
+export interface FavoriteActor {
+  id: number
+  name: string
+  photo_url?: string | null
+}
+
+export interface ActorSearchItem {
+  name: string
+  photo_url?: string | null
+  movies_count: number
+  is_favorite: boolean
 }
 
 export interface TasteStatItem {
@@ -100,6 +114,7 @@ export interface TeamCandidate {
   min_user_score: number
   mean_user_score: number
   reasons: string[]
+  favorite_actor_hits: number
   liked_by_user_ids: number[]
   disliked_by_user_ids: number[]
 }
@@ -167,4 +182,20 @@ export const CRITERIA_OPTIONS: {
   { key: 'humor', label: 'Юмор / Ирония', emoji: '😂', group: 'Атмосфера и эмоции' },
   { key: 'emotional', label: 'Эмоции / Драматизм', emoji: '💔', group: 'Атмосфера и эмоции' },
   { key: 'realism', label: 'Реализм / Достоверность', emoji: '🔍', group: 'Атмосфера и эмоции' },
+]
+
+/**
+ * 8 главных аспектов, которые показываем сразу.
+ * Остальные 16 скрыты под кнопкой «Ещё аспекты», чтобы шторка не превращалась
+ * в простыню из мелких пунктов.
+ */
+export const MAIN_CRITERIA_KEYS: string[] = [
+  'script',
+  'acting',
+  'directing',
+  'cinematography',
+  'atmosphere',
+  'soundtrack',
+  'pacing',
+  'ending',
 ]

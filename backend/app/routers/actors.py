@@ -1,0 +1,205 @@
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel, Field
+from sqlalchemy import select, text
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.actor_photos import actor_key, resolve_actor_photos
+from app.auth import get_current_user
+from app.database import get_db
+from app.models import FavoriteActor, PersonPhoto, User
+from app.schemas import ActorSearchItem, FavoriteActorOut
+
+router = APIRouter(prefix="/api/actors", tags=["actors"])
+
+_SEARCH_SQL = text(
+    """
+    SELECT actor_name AS name, COUNT(*)::int AS movies_count
+    FROM movies m
+    CROSS JOIN LATERAL jsonb_array_elements_text(m.cast_members) AS actor_name
+    WHERE (:q = '' OR actor_name ILIKE :pattern OR similarity(actor_name, :q) > 0.3)
+    GROUP BY actor_name
+    ORDER BY
+        CASE WHEN :q = '' THEN 0 ELSE similarity(actor_name, :q) END DESC,
+        movies_count DESC,
+        actor_name ASC
+    LIMIT :limit
+    """
+)
+
+_SEARCH_SQL_FALLBACK = text(
+    """
+    SELECT actor_name AS name, COUNT(*)::int AS movies_count
+    FROM movies m
+    CROSS JOIN LATERAL jsonb_array_elements_text(m.cast_members) AS actor_name
+    WHERE (:q = '' OR actor_name ILIKE :pattern)
+    GROUP BY actor_name
+    ORDER BY movies_count DESC, actor_name ASC
+    LIMIT :limit
+    """
+)
+
+
+class FavoriteActorCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=255)
+
+
+async def _load_favorites(db: AsyncSession, user_id: int) -> list[FavoriteActor]:
+    res = await db.execute(
+        select(FavoriteActor)
+        .where(FavoriteActor.user_id == user_id)
+        .order_by(FavoriteActor.created_at.asc())
+    )
+    return list(res.scalars().all())
+
+
+async def _fill_missing_photos(db: AsyncSession, favorites: list[FavoriteActor]) -> None:
+    missing = [a.name for a in favorites if not a.photo_url]
+    if not missing:
+        return
+    photos = await resolve_actor_photos(db, missing)
+    changed = False
+    for actor in favorites:
+        url = photos.get(actor.name)
+        if url and not actor.photo_url:
+            actor.photo_url = url
+            changed = True
+    if changed:
+        await db.commit()
+
+
+@router.get("/search", response_model=list[ActorSearchItem])
+async def search_actors(
+    q: str = Query(default="", max_length=120),
+    limit: int = Query(default=12, ge=1, le=30),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Поиск актеров по базе фильмов. Фото отдает только из кэша — быстро."""
+    query = q.strip().replace("%", "").replace("_", "")
+    params = {
+        "q": query.lower().replace("ё", "е"),
+        "pattern": f"%{query}%",
+        "limit": limit,
+    }
+    try:
+        rows = (await db.execute(_SEARCH_SQL, params)).all()
+    except Exception:
+        # Например, если pg_trgm недоступен: откатываем прерванную транзакцию
+        # и пробуем упрощённый поиск без similarity().
+        await db.rollback()
+        rows = (await db.execute(_SEARCH_SQL_FALLBACK, params)).all()
+
+    favorites = await _load_favorites(db, current_user.id)
+    fav_by_key = {a.name_key: a for a in favorites}
+    photo_keys = [r.name for r in rows if not fav_by_key.get(actor_key(r.name))]
+    cached_photos: dict[str, str | None] = {}
+    if photo_keys:
+        res = await db.execute(
+            select(PersonPhoto).where(PersonPhoto.name_key.in_([actor_key(n) for n in photo_keys]))
+        )
+        cached_photos = {row.name_key: row.photo_url for row in res.scalars().all()}
+
+    items: list[ActorSearchItem] = []
+    for row in rows:
+        key = actor_key(row.name)
+        favorite = fav_by_key.get(key)
+        items.append(
+            ActorSearchItem(
+                name=row.name,
+                photo_url=favorite.photo_url if favorite else cached_photos.get(key),
+                movies_count=int(row.movies_count or 0),
+                is_favorite=favorite is not None,
+            )
+        )
+    return items
+
+
+@router.get("/photos")
+async def get_actor_photos(
+    names: list[str] = Query(default=[]),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Догружает фото для видимых карточек (кэш + внешние источники)."""
+    cleaned = [n.strip() for n in names if n and n.strip()][:12]
+    if not cleaned:
+        return {}
+    return await resolve_actor_photos(db, cleaned)
+
+
+@router.get("/favorites", response_model=list[FavoriteActorOut])
+async def list_favorite_actors(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    favorites = await _load_favorites(db, current_user.id)
+    await _fill_missing_photos(db, favorites)
+    return favorites
+
+
+@router.post("/favorites", response_model=FavoriteActorOut, status_code=status.HTTP_201_CREATED)
+async def add_favorite_actor(
+    payload: FavoriteActorCreate,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    name = " ".join(payload.name.split()).strip()
+    key = actor_key(name)
+    if not key:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Пустое имя актера")
+
+    existing = next(
+        (a for a in await _load_favorites(db, current_user.id) if a.name_key == key),
+        None,
+    )
+    if existing:
+        if not existing.photo_url:
+            await _fill_missing_photos(db, [existing])
+        return existing
+
+    photos = await resolve_actor_photos(db, [name])
+    actor = FavoriteActor(
+        user_id=current_user.id,
+        name=name,
+        name_key=key,
+        photo_url=photos.get(name),
+    )
+    db.add(actor)
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        existing = next(
+            (a for a in await _load_favorites(db, current_user.id) if a.name_key == key),
+            None,
+        )
+        if existing is None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Не удалось добавить актера",
+            )
+        return existing
+
+    await db.refresh(actor)
+    return actor
+
+
+@router.delete("/favorites/{actor_id}")
+async def remove_favorite_actor(
+    actor_id: int,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    res = await db.execute(
+        select(FavoriteActor).where(
+            FavoriteActor.id == actor_id,
+            FavoriteActor.user_id == current_user.id,
+        )
+    )
+    actor = res.scalar_one_or_none()
+    if actor is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Актер не найден")
+    await db.delete(actor)
+    await db.commit()
+    return {"status": "deleted", "actor_id": actor_id}

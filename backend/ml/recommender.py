@@ -6,7 +6,7 @@ import torch
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import Movie, UserRating
+from app.models import FavoriteActor, Movie, UserRating
 from app.schemas import CRITERIA_LABELS, MovieOut, RecommendationItemOut, TasteProfileOut, TasteStatItem
 from app.search_utils import extract_stems, normalize_ru
 from ml.device import get_compute_device, get_device_label
@@ -90,6 +90,30 @@ def _compute_person_weights(
     return directors, cinematographers, actors, genres, criteria_w
 
 
+async def _load_favorite_actor_keys(
+    db: AsyncSession,
+    user_ids: list[int],
+) -> dict[int, set[str]]:
+    """Возвращает {user_id: {нормализованные имена любимых актеров}}."""
+    if not user_ids:
+        return {}
+    res = await db.execute(
+        select(FavoriteActor).where(FavoriteActor.user_id.in_(user_ids))
+    )
+    result: dict[int, set[str]] = defaultdict(set)
+    for actor in res.scalars().all():
+        result[actor.user_id].add(actor.name_key)
+    return result
+
+
+def _rank_key(item: RecommendationItemOut) -> tuple[int, int, float]:
+    """
+    Сортировка рекомендаций: сначала по отображаемому проценту совпадения,
+    а при равном проценте — по числу любимых актеров в фильме.
+    """
+    return (round(item.match_score * 100), item.favorite_actor_hits, item.match_score)
+
+
 def _predict_user_vector(
     ratings: list[UserRating],
     movies_by_id: dict[int, Movie],
@@ -154,11 +178,24 @@ def _score_movie_for_user(
     criteria_w: dict[str, float],
     query_stems: list[str] | None = None,
     active_concepts: list[int] | None = None,
-) -> tuple[float, float, float, list[str], bool]:
+    favorite_actors: set[str] | None = None,
+) -> tuple[float, float, float, list[str], bool, int]:
     """
-    Возвращает (итоговый_скор, vibe_similarity, neural_score, список_причин, vibe_matched).
+    Возвращает (итоговый_скор, vibe_similarity, neural_score, список_причин, vibe_matched, favorite_actor_hits).
     """
     reasons: list[str] = []
+
+    # 0. Любимые актеры: небольшой бонус + приоритет при равном проценте совпадения
+    favorite_hits = 0
+    favorite_names: list[str] = []
+    if favorite_actors:
+        for actor in (movie.cast_members or [])[:8]:
+            if normalize_ru(actor) in favorite_actors:
+                favorite_hits += 1
+                favorite_names.append(actor)
+    favorite_bonus = min(0.2, 0.08 * favorite_hits)
+    for actor in reversed(favorite_names):
+        reasons.insert(0, f"Любимый актёр: {actor}")
 
     # 1. Качественный базис (КП + IMDb)
     ext_scores = [s for s in (movie.kp_rating, movie.imdb_rating) if s is not None]
@@ -214,7 +251,7 @@ def _score_movie_for_user(
         aw = actors_w.get(a, 0.0)
         if aw > 0.25:
             person_bonus += 0.14
-            reasons.insert(0, f"В главной роли: {a}")
+            reasons.append(f"В главной роли: {a}")
             break
         elif aw < -0.4:
             person_bonus -= 0.18
@@ -242,6 +279,7 @@ def _score_movie_for_user(
             + 0.22 * neural_score
             + 0.12 * quality
             + min(0.18, person_bonus + genre_bonus + crit_bonus)
+            + favorite_bonus
         )
         if not vibe_matched:
             final_score *= 0.08
@@ -250,7 +288,11 @@ def _score_movie_for_user(
             0.42 * neural_score
             + 0.28 * quality
             + min(0.35, person_bonus + genre_bonus + crit_bonus)
+            + favorite_bonus
         )
+
+    # Не показываем совпадение больше 100%, даже если сумма бонусов это позволяет.
+    final_score = max(0.0, min(1.0, final_score))
 
     if not reasons:
         if ext_scores and max(ext_scores) >= 8.0:
@@ -258,7 +300,14 @@ def _score_movie_for_user(
         else:
             reasons.append("Хорошо расширяет ваш кинопрофиль")
 
-    return round(final_score, 4), round(vibe_sim, 4), round(neural_score, 4), reasons[:3], vibe_matched
+    return (
+        round(final_score, 4),
+        round(vibe_sim, 4),
+        round(neural_score, 4),
+        reasons[:3],
+        vibe_matched,
+        favorite_hits,
+    )
 
 
 async def recommend_for_user(
@@ -286,6 +335,8 @@ async def recommend_for_user(
     directors_w, cinematographers_w, actors_w, genres_w, criteria_w = _compute_person_weights(
         user_ratings, movies_by_id
     )
+    favorite_by_user = await _load_favorite_actor_keys(db, [user_id])
+    favorite_actors = favorite_by_user.get(user_id, set())
 
     vibe_vec = (
         np.asarray(encode_vibe_text(vibe_query), dtype=np.float32)
@@ -317,7 +368,7 @@ async def recommend_for_user(
         if year_to is not None and m.release_year > year_to:
             continue
 
-        score, v_sim, n_score, reasons, v_matched = _score_movie_for_user(
+        score, v_sim, n_score, reasons, v_matched, fav_hits = _score_movie_for_user(
             movie=m,
             user_vec=user_vec,
             vibe_query_vec=vibe_vec,
@@ -328,12 +379,14 @@ async def recommend_for_user(
             criteria_w=criteria_w,
             query_stems=query_stems,
             active_concepts=active_concepts,
+            favorite_actors=favorite_actors,
         )
         rec = RecommendationItemOut(
             movie=MovieOut.model_validate(m),
             match_score=score,
             vibe_similarity=v_sim,
             neural_score=n_score,
+            favorite_actor_hits=fav_hits,
             reasons=reasons,
         )
         if v_matched:
@@ -341,10 +394,10 @@ async def recommend_for_user(
         else:
             fallback_candidates.append(rec)
 
-    matched_candidates.sort(key=lambda x: x.match_score, reverse=True)
+    matched_candidates.sort(key=_rank_key, reverse=True)
     if len(matched_candidates) >= 3 or vibe_vec is None:
         return matched_candidates[:limit]
-    fallback_candidates.sort(key=lambda x: x.match_score, reverse=True)
+    fallback_candidates.sort(key=_rank_key, reverse=True)
     return (matched_candidates + fallback_candidates)[:limit]
 
 
@@ -379,12 +432,15 @@ async def recommend_for_team(
             if r.quick_verdict == "dislike" or (r.score is not None and r.score < 6.0):
                 disliked_by_any.add(r.movie_id)
 
+    favorite_by_user = await _load_favorite_actor_keys(db, user_ids)
+
     user_profiles = {}
     for uid in user_ids:
         u_r = ratings_by_user[uid]
         user_profiles[uid] = (
             _predict_user_vector(u_r, movies_by_id),
             *_compute_person_weights(u_r, movies_by_id),
+            favorite_by_user.get(uid, set()),
         )
 
     vibe_vec = (
@@ -411,9 +467,10 @@ async def recommend_for_team(
 
         per_user_scores = []
         merged_reasons: list[str] = []
+        total_favorite_hits = 0
         for uid in user_ids:
-            u_vec, d_w, c_w, a_w, g_w, cr_w = user_profiles[uid]
-            sc, _, _, rs, _ = _score_movie_for_user(
+            u_vec, d_w, c_w, a_w, g_w, cr_w, fav_set = user_profiles[uid]
+            sc, _, _, rs, _, fav_hits = _score_movie_for_user(
                 movie=m,
                 user_vec=u_vec,
                 vibe_query_vec=vibe_vec,
@@ -422,8 +479,10 @@ async def recommend_for_team(
                 actors_w=a_w,
                 genres_w=g_w,
                 criteria_w=cr_w,
+                favorite_actors=fav_set,
             )
             per_user_scores.append(sc)
+            total_favorite_hits += fav_hits
             merged_reasons.extend(rs)
 
         mean_sc = sum(per_user_scores) / len(per_user_scores)
@@ -438,11 +497,19 @@ async def recommend_for_team(
                 "team_score": team_score,
                 "min_user_score": round(min_sc, 4),
                 "mean_user_score": round(mean_sc, 4),
+                "favorite_actor_hits": total_favorite_hits,
                 "reasons": unique_reasons,
             }
         )
 
-    results.sort(key=lambda x: x["team_score"], reverse=True)
+    results.sort(
+        key=lambda x: (
+            round(x["team_score"] * 100),
+            x["favorite_actor_hits"],
+            x["team_score"],
+        ),
+        reverse=True,
+    )
     return results[:limit]
 
 

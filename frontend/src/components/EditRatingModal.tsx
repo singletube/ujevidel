@@ -2,7 +2,8 @@ import { useState } from 'react'
 import { motion } from 'framer-motion'
 import { Check, ThumbsDown, ThumbsUp, Trash2, X } from 'lucide-react'
 import { api } from '../api'
-import { CRITERIA_GROUPS, CRITERIA_OPTIONS, type Movie, type UserRating } from '../types'
+import type { Movie, UserRating } from '../types'
+import { CriteriaPicker } from './CriteriaPicker'
 import { getMoviePosterCandidates } from './MoviePosterArt'
 
 interface EditRatingModalProps {
@@ -215,104 +216,16 @@ export function EditRatingModal({
                 </div>
               </div>
 
-              {/* Критерии (Что зацепило / Что разочаровало) */}
-              <div className="space-y-2.5 pt-2 border-t border-zinc-800">
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setCriteriaTab('liked')}
-                    className={`py-1.5 rounded-xl text-xs font-semibold border ${
-                      criteriaTab === 'liked'
-                        ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-300'
-                        : 'bg-zinc-950 border-zinc-800 text-zinc-400'
-                    }`}
-                  >
-                    💚 Зацепило ({likedCriteria.length})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setCriteriaTab('disliked')}
-                    className={`py-1.5 rounded-xl text-xs font-semibold border ${
-                      criteriaTab === 'disliked'
-                        ? 'bg-rose-500/15 border-rose-500/50 text-rose-300'
-                        : 'bg-zinc-950 border-zinc-800 text-zinc-400'
-                    }`}
-                  >
-                    💔 Разочаровало ({dislikedCriteria.length})
-                  </button>
-                </div>
-
-                <div className="space-y-2.5">
-                  {movie.cast_members.length > 0 && (
-                    <div>
-                      <div className="text-[10px] uppercase tracking-wider text-zinc-500 font-semibold mb-1">
-                        🎭 Актеры главных ролей
-                      </div>
-                      <div className="flex flex-wrap gap-1.5">
-                        {movie.cast_members.slice(0, 3).map((actor) => {
-                          const key = `actor:${actor}`
-                          const active =
-                            criteriaTab === 'liked'
-                              ? likedCriteria.includes(key)
-                              : dislikedCriteria.includes(key)
-                          return (
-                            <button
-                              key={key}
-                              type="button"
-                              onClick={() => toggleCriterion(key)}
-                              className={`px-2 py-1 rounded-lg text-[11px] font-medium border transition flex items-center gap-1 ${
-                                active
-                                  ? criteriaTab === 'liked'
-                                    ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
-                                    : 'bg-rose-500/20 border-rose-400 text-rose-200'
-                                  : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-zinc-200'
-                              }`}
-                            >
-                              <span>🎭</span>
-                              <span>{actor}</span>
-                            </button>
-                          )
-                        })}
-                      </div>
-                    </div>
-                  )}
-
-                  {CRITERIA_GROUPS.map((group) => {
-                    const opts = CRITERIA_OPTIONS.filter((o) => o.group === group)
-                    return (
-                      <div key={group}>
-                        <div className="text-[10px] uppercase tracking-wider text-zinc-500 font-semibold mb-1">
-                          {group}
-                        </div>
-                        <div className="flex flex-wrap gap-1.5">
-                          {opts.map((opt) => {
-                            const active =
-                              criteriaTab === 'liked'
-                                ? likedCriteria.includes(opt.key)
-                                : dislikedCriteria.includes(opt.key)
-                            return (
-                              <button
-                                key={opt.key}
-                                type="button"
-                                onClick={() => toggleCriterion(opt.key)}
-                                className={`px-2 py-1 rounded-lg text-[11px] font-medium border transition flex items-center gap-1 ${
-                                  active
-                                    ? criteriaTab === 'liked'
-                                      ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
-                                      : 'bg-rose-500/20 border-rose-400 text-rose-200'
-                                    : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-zinc-200'
-                                }`}
-                              >
-                                <span>{opt.emoji}</span>
-                                <span>{opt.label}</span>
-                              </button>
-                            )
-                          })}
-                        </div>
-                      </div>
-                    )
-                  })}
-                </div>
+              {/* Критерии: компактные аспекты + актеры */}
+              <div className="pt-2 border-t border-zinc-800">
+                <CriteriaPicker
+                  liked={likedCriteria}
+                  disliked={dislikedCriteria}
+                  active={criteriaTab}
+                  onActiveChange={setCriteriaTab}
+                  onToggle={toggleCriterion}
+                  actors={movie.cast_members}
+                />
               </div>
             </>
           )}

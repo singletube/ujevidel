@@ -146,6 +146,21 @@ class CollectionItemOut(BaseModel):
     rating: UserRatingOut
 
 
+class FavoriteActorOut(BaseModel):
+    id: int
+    name: str
+    photo_url: str | None = None
+
+    model_config = {"from_attributes": True}
+
+
+class ActorSearchItem(BaseModel):
+    name: str
+    photo_url: str | None = None
+    movies_count: int = 0
+    is_favorite: bool = False
+
+
 class RateMovieRequest(BaseModel):
     status: Literal["watched", "watchlist", "not_watched"] = "watched"
     quick_verdict: Literal["like", "dislike"] | None = None
@@ -167,6 +182,8 @@ class RecommendationItemOut(BaseModel):
     match_score: float
     vibe_similarity: float
     neural_score: float
+    # Сколько любимых актеров пользователя играет в фильме (приоритет при равном совпадении)
+    favorite_actor_hits: int = 0
     reasons: list[str]
 
 
@@ -220,6 +237,7 @@ class TeamCandidateOut(BaseModel):
     min_user_score: float
     mean_user_score: float
     reasons: list[str]
+    favorite_actor_hits: int = 0
     liked_by_user_ids: list[int] = Field(default_factory=list)
     disliked_by_user_ids: list[int] = Field(default_factory=list)
 

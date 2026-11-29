@@ -1,6 +1,8 @@
 import type {
+  ActorSearchItem,
   AuthResponse,
   CollectionItem,
+  FavoriteActor,
   Movie,
   RateMovieResponse,
   RecommendationItem,
@@ -123,6 +125,30 @@ export const api = {
   },
 
   getTasteProfile: () => request<TasteProfile>('/api/recommendations/taste-profile'),
+
+  searchActors: (q: string, limit = 10) =>
+    request<ActorSearchItem[]>(
+      `/api/actors/search?q=${encodeURIComponent(q)}&limit=${limit}`
+    ),
+
+  getActorPhotos: (names: string[]) => {
+    const sp = new URLSearchParams()
+    names.forEach((name) => sp.append('names', name))
+    return request<Record<string, string | null>>(`/api/actors/photos?${sp.toString()}`)
+  },
+
+  getFavoriteActors: () => request<FavoriteActor[]>('/api/actors/favorites'),
+
+  addFavoriteActor: (name: string) =>
+    request<FavoriteActor>('/api/actors/favorites', {
+      method: 'POST',
+      body: JSON.stringify({ name }),
+    }),
+
+  removeFavoriteActor: (actorId: number) =>
+    request<{ status: string; actor_id: number }>(`/api/actors/favorites/${actorId}`, {
+      method: 'DELETE',
+    }),
 
   retrainModel: () =>
     request<{

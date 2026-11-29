@@ -92,6 +92,18 @@ def rating_to_signal(rating: UserRating) -> tuple[float, list[float]]:
             crit_vec.append(-1.0)
         else:
             crit_vec.append(0.0)
+
+    # Теги конкретных актеров (actor:<Имя>) не входят в CRITERIA_ORDER,
+    # поэтому учитываем их через ближайшие аспекты — «Актерская игра» и «Характеры».
+    # Так выбор любимого актера реально влияет на вектор вкуса нейросети.
+    actor_liked = any(c.startswith("actor:") for c in liked)
+    actor_disliked = any(c.startswith("actor:") for c in disliked)
+    if actor_liked or actor_disliked:
+        sign = 1.0 if actor_liked else -1.0
+        for key in ("acting", "characters"):
+            idx = CRITERIA_ORDER.index(key)
+            if crit_vec[idx] == 0.0:
+                crit_vec[idx] = sign
     return float(max(-1.0, min(1.0, sig))), crit_vec
 
 

@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import { motion } from 'framer-motion'
 import { Check, X } from 'lucide-react'
-import { CRITERIA_GROUPS, CRITERIA_OPTIONS, type Movie } from '../types'
+import { type Movie } from '../types'
+import { CriteriaPicker } from './CriteriaPicker'
 
 interface CriteriaSheetProps {
   movie: Movie
@@ -36,104 +37,47 @@ export function CriteriaSheet({
         initial={{ y: 40, opacity: 0 }}
         animate={{ y: 0, opacity: 1 }}
         exit={{ y: 40, opacity: 0 }}
-        className="w-full max-w-lg rounded-3xl border border-zinc-800 bg-zinc-900 p-5 shadow-2xl"
+        className="w-full max-w-md rounded-3xl border border-zinc-800 bg-zinc-900 p-4 shadow-2xl max-h-[92vh] flex flex-col"
       >
-        <div className="flex items-start justify-between gap-3 mb-3">
-          <div>
-            <span
-              className={`inline-block text-xs font-semibold px-2.5 py-1 rounded-full mb-2 ${
-                isPositive
-                  ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
-                  : 'bg-rose-500/15 text-rose-300 border border-rose-500/30'
-              }`}
-            >
-              Оценка {score}/10 — {isPositive ? 'выше нормы!' : 'ниже нормы'}
-            </span>
-            <h3 className="text-lg font-bold text-white leading-snug">
-              {isPositive
-                ? `Что особенно зацепило в «${movie.title_ru}»?`
-                : `Что именно разочаровало в «${movie.title_ru}»?`}
+        <div className="flex items-start justify-between gap-3 mb-2.5">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-1.5 mb-1.5">
+              <span
+                className={`inline-block text-[11px] font-semibold px-2 py-0.5 rounded-full ${
+                  isPositive
+                    ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                    : 'bg-rose-500/15 text-rose-300 border border-rose-500/30'
+                }`}
+              >
+                {score}/10 — {isPositive ? 'зашло' : 'не зашло'}
+              </span>
+              <span className="text-[11px] text-zinc-500">необязательно</span>
+            </div>
+            <h3 className="text-base font-bold text-white leading-snug">
+              {isPositive ? 'Что зацепило' : 'Что разочаровало'} в «{movie.title_ru}»?
             </h3>
-            <p className="text-xs text-zinc-400 mt-1">
-              Отметьте любые пункты — нейросеть точнее поймет ваш вкус (можно пропустить)
-            </p>
           </div>
           <button
             type="button"
             onClick={onSkip}
-            className="p-1.5 rounded-full text-zinc-400 hover:text-white hover:bg-zinc-800"
+            className="p-1.5 rounded-full text-zinc-400 hover:text-white hover:bg-zinc-800 shrink-0"
+            title="Пропустить"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        <div className="max-h-[54vh] overflow-y-auto pr-1 space-y-3 my-3">
-          {movie.cast_members.length > 0 && (
-            <div>
-              <div className="text-[11px] uppercase tracking-wider text-zinc-500 font-semibold mb-1.5">
-                🎭 Актеры главных ролей
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {movie.cast_members.slice(0, 3).map((actor) => {
-                  const key = `actor:${actor}`
-                  const active = selected.includes(key)
-                  return (
-                    <button
-                      key={key}
-                      type="button"
-                      onClick={() => toggle(key)}
-                      className={`px-2.5 py-1.5 rounded-xl text-xs font-medium border transition flex items-center gap-1.5 ${
-                        active
-                          ? isPositive
-                            ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
-                            : 'bg-rose-500/20 border-rose-400 text-rose-200'
-                          : 'bg-zinc-950 border-zinc-800 text-zinc-300 hover:border-zinc-700'
-                      }`}
-                    >
-                      <span>🎭</span>
-                      <span>{actor}</span>
-                    </button>
-                  )
-                })}
-              </div>
-            </div>
-          )}
-
-          {CRITERIA_GROUPS.map((group) => {
-            const opts = CRITERIA_OPTIONS.filter((o) => o.group === group)
-            return (
-              <div key={group}>
-                <div className="text-[11px] uppercase tracking-wider text-zinc-500 font-semibold mb-1.5">
-                  {group}
-                </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {opts.map((opt) => {
-                    const active = selected.includes(opt.key)
-                    return (
-                      <button
-                        key={opt.key}
-                        type="button"
-                        onClick={() => toggle(opt.key)}
-                        className={`px-2.5 py-1.5 rounded-xl text-xs font-medium border transition flex items-center gap-1.5 ${
-                          active
-                            ? isPositive
-                              ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
-                              : 'bg-rose-500/20 border-rose-400 text-rose-200'
-                            : 'bg-zinc-950 border-zinc-800 text-zinc-300 hover:border-zinc-700'
-                        }`}
-                      >
-                        <span>{opt.emoji}</span>
-                        <span>{opt.label}</span>
-                      </button>
-                    )
-                  })}
-                </div>
-              </div>
-            )
-          })}
+        <div className="flex-1 min-h-0 overflow-y-auto pr-1 py-1">
+          <CriteriaPicker
+            liked={isPositive ? selected : []}
+            disliked={isPositive ? [] : selected}
+            active={isPositive ? 'liked' : 'disliked'}
+            onToggle={toggle}
+            actors={movie.cast_members}
+          />
         </div>
 
-        <div className="flex items-center gap-2 mt-4">
+        <div className="flex items-center gap-2 mt-3 pt-3 border-t border-zinc-800">
           <button
             type="button"
             onClick={onSkip}
@@ -147,7 +91,7 @@ export function CriteriaSheet({
             className="flex-1 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-semibold flex items-center justify-center gap-1.5"
           >
             <Check className="w-4 h-4" />
-            Сохранить ({selected.length})
+            Сохранить{selected.length > 0 ? ` (${selected.length})` : ''}
           </button>
         </div>
       </motion.div>

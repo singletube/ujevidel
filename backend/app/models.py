@@ -37,6 +37,9 @@ class User(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
     ratings: Mapped[list["UserRating"]] = relationship(back_populates="user", cascade="all, delete-orphan")
+    favorite_actors: Mapped[list["FavoriteActor"]] = relationship(
+        back_populates="user", cascade="all, delete-orphan"
+    )
 
 
 class Movie(Base):
@@ -101,6 +104,38 @@ class UserRating(Base):
 
     user: Mapped["User"] = relationship(back_populates="ratings")
     movie: Mapped["Movie"] = relationship(back_populates="ratings")
+
+
+class FavoriteActor(Base):
+    """Любимый актер пользователя. Фильмы с ним получают приоритет в подборе."""
+
+    __tablename__ = "favorite_actors"
+    __table_args__ = (UniqueConstraint("user_id", "name_key", name="uq_user_favorite_actor"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False)
+    # Отображаемое имя (как в базе фильмов)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    # Нормализованное имя для сравнения (нижний регистр, ё->е, без пунктуации)
+    name_key: Mapped[str] = mapped_column(String(255), index=True, nullable=False)
+    photo_url: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    user: Mapped["User"] = relationship(back_populates="favorite_actors")
+
+
+class PersonPhoto(Base):
+    """Кэш фотографий персон (актеров), чтобы не дергать внешние API на каждый запрос."""
+
+    __tablename__ = "person_photos"
+
+    name_key: Mapped[str] = mapped_column(String(255), primary_key=True)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    photo_url: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    source: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
 
 
 class Team(Base):

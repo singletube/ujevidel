@@ -5,7 +5,7 @@
 1. Башня Фильма (MovieTower):
    Принимает признаки фильма:
    - вектор вайба/сюжета (384d)
-   - числовые характеристики (год выпуска, длительность, рейтинги КП и IMDb, 7 оценок критериев)
+   - числовые характеристики (год выпуска, длительность, рейтинги КП и IMDb, 24 оценки критериев)
    - хэш-эмбеддинги жанров, режиссеров, операторов и актеров (Feature Hashing -> EmbeddingBag)
    И сжимает всё это в единый L2-нормированный вектор фильма размером 64 числа (item_embedding).
 
@@ -103,7 +103,7 @@ class MovieTower(nn.Module):
 class UserTower(nn.Module):
     def __init__(self, emb_dim: int = ITEM_EMB_DIM) -> None:
         super().__init__()
-        # Преобразует (item_emb [64] + score_signal [1] + criteria_flags [7]) в скрытое представление
+        # Преобразует (item_emb [64] + score_signal [1] + criteria_flags [24]) в скрытое представление
         self.history_proj = nn.Sequential(
             nn.Linear(emb_dim + 1 + NUM_CRITERIA, 128),
             nn.GELU(),
@@ -125,7 +125,7 @@ class UserTower(nn.Module):
         self,
         hist_item_embs: torch.Tensor,  # [B, H, 64]
         hist_scores: torch.Tensor,     # [B, H, 1]  в диапазоне [-1, 1]
-        hist_criteria: torch.Tensor,   # [B, H, 7]  +1 лайкнул критерий, -1 дизлайкнул, 0 нейтрально
+        hist_criteria: torch.Tensor,   # [B, H, 24] +1 лайкнул критерий, -1 дизлайкнул, 0 нейтрально
         hist_mask: torch.Tensor,       # [B, H]     1.0 если реальная запись, 0.0 если padding
     ) -> torch.Tensor:
         x = torch.cat([hist_item_embs, hist_scores, hist_criteria], dim=-1)
