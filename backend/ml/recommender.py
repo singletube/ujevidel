@@ -3,7 +3,7 @@ from functools import lru_cache
 
 import numpy as np
 import torch
-from sqlalchemy import select
+from sqlalchemy import String, cast, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import FavoriteActor, Movie, UserRating
@@ -130,9 +130,204 @@ def _rank_key(item: RecommendationItemOut) -> tuple[int, int, float]:
     return (round(item.match_score * 100), item.favorite_actor_hits, item.match_score)
 
 
+# --- ANN-поиск кандидатов -------------------------------------------------
+# HNSW-поиск приблизительный, поэтому берём с запасом и потом точно
+# пересчитываем весь скор. Для маленькой базы это всё равно быстрее, чем
+# каждый раз читать и скорить все фильмы.
+ANN_OVERFETCH = 25
+ANN_MIN_CANDIDATES = 400
+ANN_MAX_CANDIDATES = 2400
+
+# Кэш user_vec: ключ — user_id, значение — (подпись оценок, вектор).
+# Подпись включает mtime checkpoint, поэтому переобучение автоматически
+# инвалидирует кэш.
+_USER_VEC_CACHE: dict[int, tuple[tuple, np.ndarray]] = {}
+_USER_VEC_CACHE_MAX = 1024
+
+
+def _checkpoint_token() -> int:
+    try:
+        return CHECKPOINT_PATH.stat().st_mtime_ns
+    except OSError:
+        return 0
+
+
+def clear_user_vector_cache() -> None:
+    _USER_VEC_CACHE.clear()
+
+
+def _ratings_signature(ratings: list[UserRating]) -> tuple:
+    """Подпись истории: меняется при любой правке оценки или переобучении."""
+    watched = [r for r in ratings if r.status == "watched"]
+    watched.sort(key=lambda r: (r.updated_at, r.id), reverse=True)
+    return (
+        _checkpoint_token(),
+        tuple(
+            (
+                r.movie_id,
+                r.updated_at.isoformat() if r.updated_at else "",
+                r.score,
+                r.quick_verdict,
+                tuple(r.liked_criteria or []),
+                tuple(r.disliked_criteria or []),
+            )
+            for r in watched[:MAX_HISTORY]
+        ),
+    )
+
+
+def _movie_filter_conditions(
+    *,
+    min_kp: float | None = None,
+    min_imdb: float | None = None,
+    genre: str | None = None,
+    year_from: int | None = None,
+    year_to: int | None = None,
+    exclude_ids: set[int] | None = None,
+    restrict_ids: list[int] | None = None,
+) -> list:
+    conditions = []
+    if exclude_ids and len(exclude_ids) <= 2000:
+        # Огромный NOT IN бьёт по плану запроса; в этом случае просмотренное
+        # всё равно отфильтруется на этапе точного скоринга.
+        conditions.append(Movie.id.not_in(list(exclude_ids)))
+    if restrict_ids is not None:
+        conditions.append(Movie.id.in_(restrict_ids))
+    if min_kp is not None:
+        conditions.append(func.coalesce(Movie.kp_rating, 0.0) >= min_kp)
+    if min_imdb is not None:
+        conditions.append(func.coalesce(Movie.imdb_rating, 0.0) >= min_imdb)
+    if genre and genre.strip():
+        # Жанры лежат в JSONB-массиве; сравниваем без учёта регистра.
+        needle = f'"{genre.strip().lower()}"'
+        conditions.append(
+            func.lower(cast(Movie.genres, String)).contains(needle, autoescape=True)
+        )
+    if year_from is not None:
+        conditions.append(Movie.release_year >= year_from)
+    if year_to is not None:
+        conditions.append(Movie.release_year <= year_to)
+    return conditions
+
+
+async def _load_movies_by_ids(db: AsyncSession, movie_ids: set[int] | list[int]) -> list[Movie]:
+    if not movie_ids:
+        return []
+    res = await db.execute(select(Movie).where(Movie.id.in_(list(movie_ids))))
+    return list(res.scalars().all())
+
+
+async def _ann_movies(
+    db: AsyncSession,
+    column,
+    vector: np.ndarray,
+    conditions: list,
+    k: int,
+) -> list[Movie]:
+    """Top-k по косинусному расстоянию. Ошибку индекса/оператора не роняем."""
+    try:
+        async with db.begin_nested():
+            distance = column.cosine_distance(list(vector))
+            stmt = (
+                select(Movie)
+                .where(column.is_not(None), *conditions)
+                .order_by(distance)
+                .limit(k)
+            )
+            res = await db.execute(stmt)
+            return list(res.scalars().all())
+    except Exception:
+        # Например, pgvector старой версии без HNSW. Вызывающий код
+        # переключится на обычную выборку.
+        return []
+
+
+async def _popular_movies(db: AsyncSession, conditions: list, k: int) -> list[Movie]:
+    popularity = (
+        func.coalesce(Movie.kp_votes, 0) + func.coalesce(Movie.imdb_votes, 0)
+    )
+    try:
+        async with db.begin_nested():
+            stmt = (
+                select(Movie)
+                .where(*conditions)
+                .order_by(popularity.desc(), Movie.id.asc())
+                .limit(k)
+            )
+            res = await db.execute(stmt)
+            return list(res.scalars().all())
+    except Exception:
+        return []
+
+
+async def _retrieve_candidate_movies(
+    db: AsyncSession,
+    *,
+    user_vecs: list[np.ndarray],
+    vibe_vecs: list[np.ndarray],
+    limit: int,
+    exclude_ids: set[int] | None = None,
+    restrict_ids: list[int] | None = None,
+    min_kp: float | None = None,
+    min_imdb: float | None = None,
+    genre: str | None = None,
+    year_from: int | None = None,
+    year_to: int | None = None,
+) -> list[Movie]:
+    """
+    Достаёт компактный пул кандидатов через pgvector HNSW.
+
+    - по вектору пользователя ищем похожие по item_embedding;
+    - по вайб-запросу — по vibe_embedding;
+    - если кандидатов мало (жёсткие фильтры, новый пользователь), добираем
+      популярные фильмы, а в крайнем случае — все подходящие.
+    """
+    conditions = _movie_filter_conditions(
+        min_kp=min_kp,
+        min_imdb=min_imdb,
+        genre=genre,
+        year_from=year_from,
+        year_to=year_to,
+        exclude_ids=exclude_ids,
+        restrict_ids=restrict_ids,
+    )
+
+    if restrict_ids is not None:
+        res = await db.execute(select(Movie).where(*conditions))
+        return list(res.scalars().all())
+
+    k = min(ANN_MAX_CANDIDATES, max(limit * ANN_OVERFETCH, ANN_MIN_CANDIDATES))
+    found: dict[int, Movie] = {}
+
+    for vector in user_vecs:
+        for movie in await _ann_movies(db, Movie.item_embedding, vector, conditions, k):
+            found[movie.id] = movie
+    for vector in vibe_vecs:
+        for movie in await _ann_movies(db, Movie.vibe_embedding, vector, conditions, k):
+            found[movie.id] = movie
+
+    # ANN приблизительный: при жёстких фильтрах он может вернуть меньше
+    # кандидатов, чем нужно. Тогда добираем популярное и, если совсем мало, всё.
+    if len(found) < max(limit * 4, 40):
+        for movie in await _popular_movies(db, conditions, k):
+            found[movie.id] = movie
+
+    if len(found) < max(limit, 1):
+        try:
+            async with db.begin_nested():
+                res = await db.execute(select(Movie).where(*conditions))
+                for movie in res.scalars().all():
+                    found[movie.id] = movie
+        except Exception:
+            pass
+
+    return list(found.values())
+
+
 def _predict_user_vector(
     ratings: list[UserRating],
     movies_by_id: dict[int, Movie],
+    user_id: int | None = None,
 ) -> np.ndarray | None:
     """Вычисляет 64d вектор вкуса пользователя через UserTower нейросети."""
     watched = [
@@ -148,6 +343,13 @@ def _predict_user_vector(
     model = _load_trained_model()
     if model is None:
         return None
+
+    signature: tuple | None = None
+    if user_id is not None:
+        signature = _ratings_signature(ratings)
+        cached = _USER_VEC_CACHE.get(user_id)
+        if cached is not None and cached[0] == signature:
+            return cached[1]
 
     device = get_compute_device()
     hist_embs, hist_sigs, hist_crits, hist_masks = [], [], [], []
@@ -187,7 +389,14 @@ def _predict_user_vector(
             torch.tensor([hist_crits], dtype=torch.float32, device=device),
             torch.tensor([hist_masks], dtype=torch.float32, device=device),
         )[0]
-    return u_vec.cpu().numpy()
+    vector = u_vec.cpu().numpy()
+
+    if user_id is not None and signature is not None:
+        if len(_USER_VEC_CACHE) >= _USER_VEC_CACHE_MAX:
+            _USER_VEC_CACHE.pop(next(iter(_USER_VEC_CACHE)))
+        _USER_VEC_CACHE[user_id] = (signature, vector)
+
+    return vector
 
 
 def _score_movie_for_user(
@@ -347,10 +556,6 @@ async def recommend_for_user(
     year_to: int | None = None,
     limit: int = 15,
 ) -> list[RecommendationItemOut]:
-    movies_res = await db.execute(select(Movie))
-    all_movies = list(movies_res.scalars().all())
-    movies_by_id = {m.id: m for m in all_movies}
-
     ratings_res = await db.execute(
         select(UserRating)
         .where(UserRating.user_id == user_id)
@@ -358,10 +563,15 @@ async def recommend_for_user(
     )
     user_ratings = list(ratings_res.scalars().all())
 
+    # Для вектора вкуса и весов персон нужны только оценённые фильмы,
+    # а не вся база.
+    rated_movies = await _load_movies_by_ids(db, {r.movie_id for r in user_ratings})
+    movies_by_id = {m.id: m for m in rated_movies}
+
     # Исключаем просмотренные (watched)
     watched_ids = {r.movie_id for r in user_ratings if r.status == "watched"}
 
-    user_vec = _predict_user_vector(user_ratings, movies_by_id)
+    user_vec = _predict_user_vector(user_ratings, movies_by_id, user_id)
     neural_temperature = _model_temperature()
     directors_w, cinematographers_w, actors_w, genres_w, criteria_w = _compute_person_weights(
         user_ratings, movies_by_id
@@ -381,9 +591,22 @@ async def recommend_for_user(
         else None
     )
 
+    candidate_movies = await _retrieve_candidate_movies(
+        db,
+        user_vecs=[user_vec] if user_vec is not None else [],
+        vibe_vecs=[vibe_vec] if vibe_vec is not None else [],
+        limit=max(limit, 20),
+        exclude_ids=watched_ids,
+        min_kp=min_kp,
+        min_imdb=min_imdb,
+        genre=genre,
+        year_from=year_from,
+        year_to=year_to,
+    )
+
     matched_candidates: list[RecommendationItemOut] = []
     fallback_candidates: list[RecommendationItemOut] = []
-    for m in all_movies:
+    for m in candidate_movies:
         if "сериал" in (m.title_ru or "").lower():
             continue
         if m.id in watched_ids:
@@ -446,10 +669,6 @@ async def recommend_for_team(
     TeamScore = 0.65 * mean(scores) + 0.35 * min(scores)
     Это гарантирует, что фильм не будет скучным никому в команде.
     """
-    movies_res = await db.execute(select(Movie))
-    all_movies = list(movies_res.scalars().all())
-    movies_by_id = {m.id: m for m in all_movies}
-
     ratings_res = await db.execute(
         select(UserRating)
         .where(UserRating.user_id.in_(user_ids))
@@ -468,6 +687,9 @@ async def recommend_for_team(
             if r.quick_verdict == "dislike" or (r.score is not None and r.score < 6.0):
                 disliked_by_any.add(r.movie_id)
 
+    rated_movies = await _load_movies_by_ids(db, {r.movie_id for r in all_ratings})
+    movies_by_id = {m.id: m for m in rated_movies}
+
     favorite_by_user = await _load_favorite_actor_keys(db, user_ids)
     neural_temperature = _model_temperature()
 
@@ -475,7 +697,7 @@ async def recommend_for_team(
     for uid in user_ids:
         u_r = ratings_by_user[uid]
         user_profiles[uid] = (
-            _predict_user_vector(u_r, movies_by_id),
+            _predict_user_vector(u_r, movies_by_id, uid),
             *_compute_person_weights(u_r, movies_by_id),
             favorite_by_user.get(uid, set()),
         )
@@ -486,11 +708,24 @@ async def recommend_for_team(
         else None
     )
 
-    pool = (
-        [movies_by_id[mid] for mid in restrict_movie_ids if mid in movies_by_id]
-        if restrict_movie_ids is not None
-        else all_movies
-    )
+    if restrict_movie_ids is not None:
+        pool = await _retrieve_candidate_movies(
+            db,
+            user_vecs=[],
+            vibe_vecs=[],
+            limit=max(limit, 1),
+            restrict_ids=list(dict.fromkeys(restrict_movie_ids)),
+        )
+    else:
+        pool = await _retrieve_candidate_movies(
+            db,
+            user_vecs=[
+                profile[0] for profile in user_profiles.values() if profile[0] is not None
+            ],
+            vibe_vecs=[vibe_vec] if vibe_vec is not None else [],
+            limit=max(limit, 20),
+            exclude_ids=set() if allow_rewatch else watched_by_any,
+        )
 
     results = []
     for m in pool:

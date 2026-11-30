@@ -8,6 +8,7 @@ from app.schemas import RecommendationItemOut, TasteProfileOut
 from ml.recommender import (
     _load_trained_model,
     build_taste_profile,
+    clear_user_vector_cache,
     recommend_for_user,
 )
 from ml.train_two_tower import train_and_update_embeddings
@@ -55,6 +56,7 @@ async def retrain_neural_model(
 ):
     metrics = await train_and_update_embeddings(db=db, epochs=12)
     _load_trained_model.cache_clear()
+    clear_user_vector_cache()
     return {
         "status": "ok",
         "triggered_by": current_user.username,

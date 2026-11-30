@@ -216,6 +216,80 @@ def test_entity_hashing_is_canonical_for_people():
     assert 1 <= hash_entity("genre", "Драма") < ENTITY_BUCKETS
 
 
+def test_user_vector_cache_signature_changes_on_edit():
+    from ml.recommender import _ratings_signature
+
+    class _Rating:
+        status = "watched"
+        movie_id = 1
+        id = 1
+        updated_at = None
+        score = 5.0
+        quick_verdict = None
+        liked_criteria: list[str] = []
+        disliked_criteria: list[str] = []
+
+    rating = _Rating()
+    before = _ratings_signature([rating])
+    rating.score = 9.0
+    after = _ratings_signature([rating])
+    assert before != after
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_ann_candidate_retrieval_and_filters():
+    import numpy as np
+    from sqlalchemy import select
+
+    from app.database import AsyncSessionLocal
+    from app.models import Movie
+    from ml.recommender import _retrieve_candidate_movies
+
+    async with AsyncSessionLocal() as db:
+        movie = (
+            await db.execute(
+                select(Movie).where(Movie.item_embedding.is_not(None)).limit(1)
+            )
+        ).scalar_one()
+        vector = np.asarray(movie.item_embedding, dtype=np.float32)
+
+        candidates = await _retrieve_candidate_movies(
+            db, user_vecs=[vector], vibe_vecs=[], limit=10
+        )
+        assert movie.id in {m.id for m in candidates}
+
+        # Исключённый фильм не должен попасть в кандидаты
+        excluded = await _retrieve_candidate_movies(
+            db, user_vecs=[vector], vibe_vecs=[], limit=10, exclude_ids={movie.id}
+        )
+        assert movie.id not in {m.id for m in excluded}
+
+        # Фильтры года применяются и в SQL-выборке, и в итоговом пуле
+        year = movie.release_year
+        same_year = await _retrieve_candidate_movies(
+            db,
+            user_vecs=[vector],
+            vibe_vecs=[],
+            limit=10,
+            year_from=year,
+            year_to=year,
+        )
+        assert same_year
+        assert all(m.release_year == year for m in same_year)
+
+        # Жанр сравнивается без учёта регистра и внутри JSONB-массива
+        if movie.genres:
+            genre = movie.genres[0]
+            same_genre = await _retrieve_candidate_movies(
+                db, user_vecs=[vector], vibe_vecs=[], limit=5, genre=genre.lower()
+            )
+            assert same_genre
+            assert all(
+                genre.lower() in [g.lower() for g in (m.genres or [])]
+                for m in same_genre
+            )
+
+
 @pytest.mark.asyncio(loop_scope="session")
 async def test_people_registry_sync():
     from sqlalchemy import delete, select
@@ -344,6 +418,18 @@ async def test_full_user_flow_vibe_and_team():
         rec_ids = {item["movie"]["id"] for item in recs}
         assert first_movie["id"] not in rec_ids
         assert second_movie["id"] not in rec_ids
+
+        # Фильтры по году соблюдаются и после ANN-отбора кандидатов
+        filtered_res = await client.get(
+            "/api/recommendations/personal",
+            params={"year_from": 2000, "year_to": 2020, "limit": 8},
+            headers=h1,
+        )
+        assert filtered_res.status_code == 200
+        assert all(
+            2000 <= item["movie"]["release_year"] <= 2020
+            for item in filtered_res.json()
+        )
 
         # 5. Тима: создание, вход второго участника, генерация и мэтч
         t_create = await client.post(
