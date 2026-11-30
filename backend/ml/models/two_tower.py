@@ -26,6 +26,9 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from app.people import person_key
+from app.search_utils import normalize_ru
+
 ITEM_EMB_DIM = 64
 VIBE_DIM = 384
 # Хэш-таблица для режиссеров, операторов, актеров и жанров. 2048 было мало:
@@ -66,9 +69,25 @@ NUM_BASE_NUMERIC = 6
 NUM_NUMERIC_FEATS = NUM_BASE_NUMERIC + NUM_CRITERIA
 
 
+_PERSON_PREFIXES = {"director", "cinematographer", "actor"}
+
+
+def entity_key(prefix: str, name: str) -> str:
+    """Каноническое имя сущности внутри своего типа."""
+    if prefix in _PERSON_PREFIXES:
+        return person_key(name)
+    return normalize_ru(name)
+
+
 def hash_entity(prefix: str, name: str) -> int:
-    """Детерминированно переводит имя персоны или жанра в индекс 1..ENTITY_BUCKETS-1 (0 зарезервирован под padding)."""
-    key = f"{prefix}:{name.strip().lower()}".encode("utf-8")
+    """
+    Детерминированно переводит имя персоны или жанра в индекс 1..ENTITY_BUCKETS-1
+    (0 зарезервирован под padding).
+
+    Для персон используется канонический ключ: «Роббинс, Тим» и «Тим Роббинс»
+    попадают в один и тот же бакет, а не в два разных.
+    """
+    key = f"{prefix}:{entity_key(prefix, name)}".encode("utf-8")
     digest = hashlib.blake2b(key, digest_size=8).digest()
     return 1 + (int.from_bytes(digest, "little") % (ENTITY_BUCKETS - 1))
 

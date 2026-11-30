@@ -17,6 +17,7 @@ from sqlalchemy.dialects.postgresql import insert
 
 from app.database import AsyncSessionLocal, init_db
 from app.models import Movie
+from app.people import sync_people_from_pairs
 from ml.vibe_encoder import encode_vibe_text
 
 RAW_DIR = Path(__file__).resolve().parents[1] / "data" / "raw"
@@ -111,6 +112,17 @@ async def run_ingest(min_votes: int, limit: int) -> None:
             if row["nconst"] in needed_names:
                 names_map[row["nconst"]] = row["primaryName"]
 
+    # Одно имя может встретиться у разных nconst (тёзки) — такие связи не
+    # проставляем, чтобы не приклеить чужой IMDb ID.
+    name_to_nconst: dict[str, str] = {}
+    ambiguous: set[str] = set()
+    for nconst, name in names_map.items():
+        if name in name_to_nconst and name_to_nconst[name] != nconst:
+            ambiguous.add(name)
+        name_to_nconst[name] = nconst
+    for name in ambiguous:
+        name_to_nconst.pop(name, None)
+
     async with AsyncSessionLocal() as db:
         batch = []
         for c in candidates:
@@ -139,7 +151,20 @@ async def run_ingest(min_votes: int, limit: int) -> None:
             await db.execute(stmt)
             await db.commit()
 
+        # Реестр персон: канонические ключи + IMDb nconst для режиссёров.
+        people_stats = await sync_people_from_pairs(
+            db,
+            [("director", name) for name in name_to_nconst],
+            imdb_links=name_to_nconst,
+        )
+        await db.commit()
+
     print(f"Импорт IMDb завершен: обработано {len(candidates)} полнометражных фильмов.")
+    print(
+        "Реестр персон: "
+        f"увидено {people_stats['seen']}, создано {people_stats['created']}, "
+        f"привязано IMDb ID {people_stats['imdb_linked']}."
+    )
 
 
 if __name__ == "__main__":

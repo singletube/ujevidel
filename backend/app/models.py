@@ -138,6 +138,32 @@ class PersonPhoto(Base):
     )
 
 
+class Person(Base):
+    """
+    Канонический реестр персон.
+
+    key — стабильный ключ из нормализованного имени (без порядка слов и
+    пунктуации). Внешние ID пока заполняются только для режиссёров IMDb;
+    колонки TMDB/KP готовы к заполнению, когда появятся API-ключи.
+    """
+
+    __tablename__ = "people"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    key: Mapped[str] = mapped_column(String(255), unique=True, index=True, nullable=False)
+    display_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    # Варианты написания, встреченные в базе фильмов
+    aliases: Mapped[list[str]] = mapped_column(JSONB, default=list, nullable=False)
+
+    imdb_nconst: Mapped[str | None] = mapped_column(String(20), unique=True, index=True, nullable=True)
+    tmdb_id: Mapped[int | None] = mapped_column(Integer, unique=True, index=True, nullable=True)
+    kp_id: Mapped[int | None] = mapped_column(Integer, unique=True, index=True, nullable=True)
+
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+
 class Team(Base):
     __tablename__ = "teams"
 

@@ -7,6 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import FavoriteActor, Movie, UserRating
+from app.people import display_person_name, person_key
 from app.schemas import CRITERIA_LABELS, MovieOut, RecommendationItemOut, TasteProfileOut, TasteStatItem
 from app.search_utils import extract_stems, normalize_ru
 from ml.device import get_compute_device, get_device_label
@@ -68,22 +69,22 @@ def _compute_person_weights(
         act_boost = 1.7 if ({"acting", "characters", "antagonist", "chemistry"} & liked_c) else (-1.0 if "acting" in disliked_c else 1.0)
 
         for d in m.directors or []:
-            directors[d] += sig * dir_boost
+            directors[person_key(d)] += sig * dir_boost
         for c in m.cinematographers or []:
-            cinematographers[c] += sig * cin_boost
+            cinematographers[person_key(c)] += sig * cin_boost
         for a in (m.cast_members or [])[:3]:
-            actors[a] += sig * act_boost
+            actors[person_key(a)] += sig * act_boost
         for g in m.genres or []:
             genres[g] += sig
 
         for c in liked_c:
             if c.startswith("actor:"):
-                actors[c[6:]] += 1.5
+                actors[person_key(c[6:])] += 1.5
             else:
                 criteria_w[c] += max(0.5, sig + 0.5)
         for c in disliked_c:
             if c.startswith("actor:"):
-                actors[c[6:]] -= 1.5
+                actors[person_key(c[6:])] -= 1.5
             else:
                 criteria_w[c] -= 0.8
 
@@ -114,6 +115,10 @@ async def _load_favorite_actor_keys(
     result: dict[int, set[str]] = defaultdict(set)
     for actor in res.scalars().all():
         result[actor.user_id].add(actor.name_key)
+        # Новые записи сравниваем по каноническому ключу, старые — по name_key.
+        canonical = person_key(actor.name)
+        if canonical:
+            result[actor.user_id].add(canonical)
     return result
 
 
@@ -209,7 +214,7 @@ def _score_movie_for_user(
     favorite_names: list[str] = []
     if favorite_actors:
         for actor in (movie.cast_members or [])[:8]:
-            if normalize_ru(actor) in favorite_actors:
+            if normalize_ru(actor) in favorite_actors or person_key(actor) in favorite_actors:
                 favorite_hits += 1
                 favorite_names.append(actor)
     favorite_bonus = min(0.2, 0.08 * favorite_hits)
@@ -261,15 +266,15 @@ def _score_movie_for_user(
     # 4. Граф персон и критериев
     person_bonus = 0.0
     for d in movie.directors or []:
-        if directors_w.get(d, 0.0) > 0.3:
+        if directors_w.get(person_key(d), 0.0) > 0.3:
             person_bonus += 0.16
             reasons.append(f"Режиссер {d}")
     for c in movie.cinematographers or []:
-        if cinematographers_w.get(c, 0.0) > 0.3:
+        if cinematographers_w.get(person_key(c), 0.0) > 0.3:
             person_bonus += 0.14
             reasons.append(f"Оператор {c}")
     for a in (movie.cast_members or [])[:3]:
-        aw = actors_w.get(a, 0.0)
+        aw = actors_w.get(person_key(a), 0.0)
         if aw > 0.25:
             person_bonus += 0.14
             reasons.append(f"В главной роли: {a}")
@@ -560,7 +565,21 @@ async def build_taste_profile(db: AsyncSession, user_id: int) -> TasteProfileOut
 
     d_w, c_w, a_w, g_w, cr_w = _compute_person_weights(user_ratings, movies_by_id)
 
-    def _top_items(weights: dict[str, float], label_map: dict[str, str] | None = None) -> list[TasteStatItem]:
+    # Веса персон хранятся по каноническим ключам — для профиля вкуса
+    # подставляем самое читаемое встреченное написание.
+    display_by_key: dict[str, str] = {}
+    for movie in movies_by_id.values():
+        for names in (movie.directors, movie.cinematographers, movie.cast_members):
+            for raw in names or []:
+                key = person_key(raw)
+                if key:
+                    display_by_key.setdefault(key, display_person_name(raw))
+
+    def _top_items(
+        weights: dict[str, float],
+        label_map: dict[str, str] | None = None,
+        display_map: dict[str, str] | None = None,
+    ) -> list[TasteStatItem]:
         counts: Counter[str] = Counter()
         for r in watched:
             m = movies_by_id.get(r.movie_id)
@@ -571,7 +590,11 @@ async def build_taste_profile(db: AsyncSession, user_id: int) -> TasteProfileOut
                     counts[ck] += 1
         items = [
             TasteStatItem(
-                name=label_map.get(k, k) if label_map else k,
+                name=(
+                    label_map.get(k, k)
+                    if label_map
+                    else (display_map or {}).get(k, k)
+                ),
                 weight=round(v, 2),
                 count=counts.get(k, 1),
             )
@@ -586,9 +609,9 @@ async def build_taste_profile(db: AsyncSession, user_id: int) -> TasteProfileOut
         total_watchlist=len(watchlist),
         avg_score=avg_score,
         top_criteria=_top_items(cr_w, CRITERIA_LABELS),
-        top_directors=_top_items(d_w),
-        top_cinematographers=_top_items(c_w),
-        top_actors=_top_items(a_w),
+        top_directors=_top_items(d_w, display_map=display_by_key),
+        top_cinematographers=_top_items(c_w, display_map=display_by_key),
+        top_actors=_top_items(a_w, display_map=display_by_key),
         top_genres=_top_items(g_w),
         neural_model_ready=CHECKPOINT_PATH.exists(),
         device=get_device_label(),

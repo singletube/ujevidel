@@ -111,6 +111,7 @@ def test_movie_tensors_entity_types():
 
 def test_favorite_actor_bonus_and_tiebreak():
     from app.models import Movie
+    from app.people import person_key
     from ml.models.two_tower import CRITERIA_ORDER
     from ml.recommender import _rank_key, _score_movie_for_user
     from ml.train_two_tower import rating_to_signal
@@ -134,8 +135,21 @@ def test_favorite_actor_bonus_and_tiebreak():
     fav = _score_movie_for_user(
         movie, None, None, {}, {}, {}, {}, {}, favorite_actors={"тим роббинс"}
     )
+    # Тот же человек в другом написании — тоже любимый
+    fav_canonical = _score_movie_for_user(
+        movie,
+        None,
+        None,
+        {},
+        {},
+        {},
+        {},
+        {},
+        favorite_actors={person_key("Роббинс, Тим")},
+    )
     assert base[5] == 0
     assert fav[5] == 1
+    assert fav_canonical[5] == 1
     assert fav[0] > base[0]
     assert any("Любимый актёр" in reason for reason in fav[3])
 
@@ -174,6 +188,63 @@ def test_actor_name_matching_handles_transliteration():
     # Чужой человек не должен пройти проверку
     assert not _name_matches("Берк, Билли (актёр)", "Морган Фриман")
     assert not _name_matches("Тим Бертон", "Тим Роббинс")
+
+
+def test_person_key_canonicalization():
+    from app.people import display_person_name, person_key
+
+    # Порядок слов, запятая, скобки и слитное написание не создают нового человека
+    assert person_key("Фриман, Морган") == person_key("Морган Фриман")
+    assert person_key("Роббинс, Тим") == person_key("Тим Роббинс")
+    assert person_key("ДиКаприо, Леонардо") == person_key("Леонардо Ди Каприо")
+    assert person_key("Тим Роббинс (актёр)") == person_key("Тим Роббинс")
+    assert person_key("Тим Роббинс") != person_key("Тим Бертон")
+
+    assert display_person_name("Фриман, Морган") == "Морган Фриман"
+    assert display_person_name("Тим Роббинс (актёр)") == "Тим Роббинс"
+
+
+def test_entity_hashing_is_canonical_for_people():
+    from app.people import person_key
+    from ml.models.two_tower import ENTITY_BUCKETS, hash_entity
+
+    # Один и тот же человек при разном написании -> один бакет
+    assert hash_entity("actor", "Фриман, Морган") == hash_entity("actor", "Морган Фриман")
+    assert hash_entity("director", "Роббинс, Тим") == hash_entity("director", "Тим Роббинс")
+    # Разные люди не обязаны различаться на 100% (хэш), но ключи у них разные
+    assert person_key("Тим Роббинс") != person_key("Тим Бертон")
+    assert 1 <= hash_entity("genre", "Драма") < ENTITY_BUCKETS
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_people_registry_sync():
+    from sqlalchemy import delete, select
+
+    from app.database import AsyncSessionLocal
+    from app.models import Person
+    from app.people import person_key, sync_people_from_pairs
+
+    variants = ["Канонов, Иван", "Иван Канонов"]
+    key = person_key(variants[0])
+    async with AsyncSessionLocal() as db:
+        await db.execute(delete(Person).where(Person.key == key))
+        await db.commit()
+
+        stats = await sync_people_from_pairs(
+            db,
+            [("actor", name) for name in variants],
+            imdb_links={"Иван Канонов": "nm7777777"},
+        )
+        await db.commit()
+
+        person = (await db.execute(select(Person).where(Person.key == key))).scalar_one()
+        assert stats["created"] == 1
+        assert person.display_name == "Иван Канонов"
+        assert set(person.aliases) == set(variants)
+        assert person.imdb_nconst == "nm7777777"
+
+        await db.delete(person)
+        await db.commit()
 
 
 @pytest.mark.asyncio(loop_scope="session")

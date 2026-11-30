@@ -8,6 +8,7 @@ from app.actor_photos import actor_key, resolve_actor_photos
 from app.auth import get_current_user
 from app.database import get_db
 from app.models import FavoriteActor, PersonPhoto, User
+from app.people import person_key
 from app.schemas import ActorSearchItem, FavoriteActorOut
 
 router = APIRouter(prefix="/api/actors", tags=["actors"])
@@ -80,7 +81,8 @@ async def search_actors(
     params = {
         "q": query.lower().replace("ё", "е"),
         "pattern": f"%{query}%",
-        "limit": limit,
+        # Берём с запасом: разные написания одного человека схлопнутся ниже.
+        "limit": min(limit * 3, 60),
     }
     try:
         rows = (await db.execute(_SEARCH_SQL, params)).all()
@@ -91,28 +93,58 @@ async def search_actors(
         rows = (await db.execute(_SEARCH_SQL_FALLBACK, params)).all()
 
     favorites = await _load_favorites(db, current_user.id)
-    fav_by_key = {a.name_key: a for a in favorites}
-    photo_keys = [r.name for r in rows if not fav_by_key.get(actor_key(r.name))]
+    fav_by_person = {person_key(a.name): a for a in favorites}
+
+    # «Тим Роббинс» и «Роббинс, Тим» — один человек: суммируем фильмы,
+    # оставляем лучший вариант написания и одну карточку.
+    canonical: dict[str, dict] = {}
+    order: list[str] = []
+    for row in rows:
+        key = person_key(row.name) or actor_key(row.name)
+        if not key:
+            continue
+        entry = canonical.get(key)
+        if entry is None:
+            entry = {"name": row.name, "movies_count": 0, "variants": []}
+            canonical[key] = entry
+            order.append(key)
+        entry["movies_count"] += int(row.movies_count or 0)
+        entry["variants"].append(row.name)
+
     cached_photos: dict[str, str | None] = {}
-    if photo_keys:
+    variants = [name for entry in canonical.values() for name in entry["variants"]]
+    if variants:
         res = await db.execute(
-            select(PersonPhoto).where(PersonPhoto.name_key.in_([actor_key(n) for n in photo_keys]))
+            select(PersonPhoto).where(
+                PersonPhoto.name_key.in_([actor_key(name) for name in set(variants)])
+            )
         )
         cached_photos = {row.name_key: row.photo_url for row in res.scalars().all()}
 
     items: list[ActorSearchItem] = []
-    for row in rows:
-        key = actor_key(row.name)
-        favorite = fav_by_key.get(key)
+    for key in order:
+        entry = canonical[key]
+        favorite = fav_by_person.get(key)
+        if favorite and favorite.photo_url:
+            photo = favorite.photo_url
+        else:
+            photo = next(
+                (
+                    cached_photos.get(actor_key(name))
+                    for name in entry["variants"]
+                    if cached_photos.get(actor_key(name))
+                ),
+                None,
+            )
         items.append(
             ActorSearchItem(
-                name=row.name,
-                photo_url=favorite.photo_url if favorite else cached_photos.get(key),
-                movies_count=int(row.movies_count or 0),
+                name=favorite.name if favorite else entry["name"],
+                photo_url=photo,
+                movies_count=int(entry["movies_count"] or 0),
                 is_favorite=favorite is not None,
             )
         )
-    return items
+    return items[:limit]
 
 
 @router.get("/photos")
@@ -146,11 +178,16 @@ async def add_favorite_actor(
 ):
     name = " ".join(payload.name.split()).strip()
     key = actor_key(name)
+    canonical = person_key(name)
     if not key:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Пустое имя актера")
 
     existing = next(
-        (a for a in await _load_favorites(db, current_user.id) if a.name_key == key),
+        (
+            a
+            for a in await _load_favorites(db, current_user.id)
+            if a.name_key == key or (canonical and person_key(a.name) == canonical)
+        ),
         None,
     )
     if existing:
