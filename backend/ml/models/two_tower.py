@@ -5,8 +5,8 @@
 1. Башня Фильма (MovieTower):
    Принимает признаки фильма:
    - вектор вайба/сюжета (384d)
-   - числовые характеристики (год выпуска, длительность, рейтинги КП и IMDb, 24 оценки критериев)
-   - хэш-эмбеддинги жанров, режиссеров, операторов и актеров (Feature Hashing -> EmbeddingBag)
+   - числовые характеристики (год выпуска, длительность, рейтинги КП и IMDb, голоса, 24 оценки критериев)
+   - отдельные хэш-эмбеддинги жанров, режиссеров, операторов и актеров (Feature Hashing)
    И сжимает всё это в единый L2-нормированный вектор фильма размером 64 числа (item_embedding).
 
 2. Башня Пользователя (UserTower):
@@ -28,7 +28,11 @@ import torch.nn.functional as F
 
 ITEM_EMB_DIM = 64
 VIBE_DIM = 384
-ENTITY_BUCKETS = 2048  # Размер хэш-таблицы для режиссеров, операторов, актеров и жанров
+# Хэш-таблица для режиссеров, операторов, актеров и жанров. 2048 было мало:
+# на большой базе имена начинали сталкиваться, и сигнал по персонам размывался.
+ENTITY_BUCKETS = 32768
+# 4 типа сущностей: жанр, режиссер, оператор, актер. 0 зарезервирован под padding.
+NUM_ENTITY_TYPES = 4
 
 CRITERIA_ORDER = [
     "script",
@@ -57,7 +61,9 @@ CRITERIA_ORDER = [
     "realism",
 ]
 NUM_CRITERIA = len(CRITERIA_ORDER)
-NUM_NUMERIC_FEATS = 4 + NUM_CRITERIA
+# 4 базовых признака (год, длительность, IMDb, КП) + 2 признака популярности (голоса)
+NUM_BASE_NUMERIC = 6
+NUM_NUMERIC_FEATS = NUM_BASE_NUMERIC + NUM_CRITERIA
 
 
 def hash_entity(prefix: str, name: str) -> int:
@@ -70,8 +76,18 @@ def hash_entity(prefix: str, name: str) -> int:
 class MovieTower(nn.Module):
     def __init__(self, emb_dim: int = ITEM_EMB_DIM) -> None:
         super().__init__()
-        self.entity_emb = nn.Embedding(ENTITY_BUCKETS, 32, padding_idx=0)
-        # Вход: 384 (vibe) + NUM_NUMERIC_FEATS (год, длительность, imdb, kp + 24 критерия) + 32 (средний эмбеддинг персон/жанров)
+        # Отдельная таблица на каждый тип сущности: жанры, режиссеры, операторы, актеры.
+        # Так роли не смешиваются в одном среднем векторе.
+        self.entity_embs = nn.ModuleList(
+            nn.Embedding(ENTITY_BUCKETS, 32, padding_idx=0) for _ in range(NUM_ENTITY_TYPES)
+        )
+        self.entity_proj = nn.Sequential(
+            nn.Linear(32 * NUM_ENTITY_TYPES, 64),
+            nn.GELU(),
+            nn.Linear(64, 32),
+        )
+        # Вход: 384 (vibe) + NUM_NUMERIC_FEATS (год, длительность, imdb, kp, голоса + 24 критерия)
+        # + 32 (спроецированный вектор персон/жанров)
         in_dim = VIBE_DIM + NUM_NUMERIC_FEATS + 32
         self.net = nn.Sequential(
             nn.Linear(in_dim, 192),
@@ -86,14 +102,23 @@ class MovieTower(nn.Module):
     def forward(
         self,
         vibe_vec: torch.Tensor,       # [B, 384]
-        numeric_feats: torch.Tensor,  # [B, 11]
+        numeric_feats: torch.Tensor,  # [B, NUM_NUMERIC_FEATS]
         entity_ids: torch.Tensor,     # [B, max_entities]
+        entity_types: torch.Tensor | None = None,  # [B, max_entities], 0=pad, 1..4=тип
     ) -> torch.Tensor:
-        # Маска ненулевых сущностей для усреднения
-        mask = (entity_ids != 0).unsqueeze(-1).float()  # [B, max_entities, 1]
-        ent_vecs = self.entity_emb(entity_ids) * mask   # [B, max_entities, 32]
-        denom = mask.sum(dim=1).clamp(min=1.0)
-        pooled_ent = ent_vecs.sum(dim=1) / denom        # [B, 32]
+        if entity_types is None:
+            # Обратная совместимость: считаем все сущности одним типом.
+            entity_types = torch.ones_like(entity_ids)
+
+        valid = entity_ids != 0
+        pooled_by_type = []
+        for type_id, emb in enumerate(self.entity_embs, start=1):
+            mask = (valid & (entity_types == type_id)).unsqueeze(-1).float()
+            ent_vecs = emb(entity_ids) * mask
+            denom = mask.sum(dim=1).clamp(min=1.0)
+            pooled_by_type.append(ent_vecs.sum(dim=1) / denom)
+
+        pooled_ent = self.entity_proj(torch.cat(pooled_by_type, dim=-1))
 
         x = torch.cat([vibe_vec, numeric_feats, pooled_ent], dim=-1)
         out = self.net(x)
@@ -158,8 +183,9 @@ class MovieTwoTowerNet(nn.Module):
         vibe_vec: torch.Tensor,
         numeric_feats: torch.Tensor,
         entity_ids: torch.Tensor,
+        entity_types: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        return self.movie_tower(vibe_vec, numeric_feats, entity_ids)
+        return self.movie_tower(vibe_vec, numeric_feats, entity_ids, entity_types)
 
     def encode_user(
         self,
@@ -170,6 +196,23 @@ class MovieTwoTowerNet(nn.Module):
     ) -> torch.Tensor:
         return self.user_tower(hist_item_embs, hist_scores, hist_criteria, hist_mask)
 
+    def score_logits(
+        self,
+        target_vibe: torch.Tensor,
+        target_num: torch.Tensor,
+        target_ent: torch.Tensor,
+        hist_item_embs: torch.Tensor,
+        hist_scores: torch.Tensor,
+        hist_criteria: torch.Tensor,
+        hist_mask: torch.Tensor,
+        target_ent_types: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        item_vec = self.encode_movie(target_vibe, target_num, target_ent, target_ent_types)
+        user_vec = self.encode_user(hist_item_embs, hist_scores, hist_criteria, hist_mask)
+        cos_sim = (item_vec * user_vec).sum(dim=-1)
+        # Логиты: для обучения используем BCEWithLogitsLoss (численно стабильнее).
+        return self.logit_scale * cos_sim
+
     def forward(
         self,
         target_vibe: torch.Tensor,
@@ -179,9 +222,18 @@ class MovieTwoTowerNet(nn.Module):
         hist_scores: torch.Tensor,
         hist_criteria: torch.Tensor,
         hist_mask: torch.Tensor,
+        target_ent_types: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        item_vec = self.encode_movie(target_vibe, target_num, target_ent)
-        user_vec = self.encode_user(hist_item_embs, hist_scores, hist_criteria, hist_mask)
-        # Косинусное сходство в [-1, 1] -> приводим к вероятности [0, 1]
-        cos_sim = (item_vec * user_vec).sum(dim=-1)
-        return torch.sigmoid(self.logit_scale * cos_sim)
+        # Косинусное сходство в [-1, 1] -> вероятность [0, 1].
+        return torch.sigmoid(
+            self.score_logits(
+                target_vibe,
+                target_num,
+                target_ent,
+                hist_item_embs,
+                hist_scores,
+                hist_criteria,
+                hist_mask,
+                target_ent_types,
+            )
+        )

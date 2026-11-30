@@ -90,6 +90,17 @@ def _compute_person_weights(
     return directors, cinematographers, actors, genres, criteria_w
 
 
+def _model_temperature() -> float:
+    """Возвращает обученную температуру логитов (или разумный дефолт)."""
+    model = _load_trained_model()
+    if model is None:
+        return 3.5
+    try:
+        return float(model.logit_scale.detach().clamp(0.5, 20.0))
+    except Exception:
+        return 3.5
+
+
 async def _load_favorite_actor_keys(
     db: AsyncSession,
     user_ids: list[int],
@@ -119,7 +130,13 @@ def _predict_user_vector(
     movies_by_id: dict[int, Movie],
 ) -> np.ndarray | None:
     """Вычисляет 64d вектор вкуса пользователя через UserTower нейросети."""
-    watched = [r for r in ratings if r.status == "watched" and r.movie_id in movies_by_id]
+    watched = [
+        r
+        for r in ratings
+        if r.status == "watched" and r.movie_id in movies_by_id
+    ]
+    # Самые свежие оценки важнее старых, а не «первые попавшиеся из БД».
+    watched.sort(key=lambda r: (r.updated_at, r.id), reverse=True)
     if not watched:
         return None
 
@@ -134,13 +151,14 @@ def _predict_user_vector(
         if m.item_embedding is not None:
             emb = list(m.item_embedding)
         else:
-            v, n, e = movie_to_tensors(m)
+            v, n, e, et = movie_to_tensors(m)
             with torch.no_grad():
                 emb = (
                     model.encode_movie(
                         torch.tensor([v], dtype=torch.float32, device=device),
                         torch.tensor([n], dtype=torch.float32, device=device),
                         torch.tensor([e], dtype=torch.long, device=device),
+                        torch.tensor([et], dtype=torch.long, device=device),
                     )[0]
                     .cpu()
                     .tolist()
@@ -179,6 +197,7 @@ def _score_movie_for_user(
     query_stems: list[str] | None = None,
     active_concepts: list[int] | None = None,
     favorite_actors: set[str] | None = None,
+    neural_temperature: float = 3.5,
 ) -> tuple[float, float, float, list[str], bool, int]:
     """
     Возвращает (итоговый_скор, vibe_similarity, neural_score, список_причин, vibe_matched, favorite_actor_hits).
@@ -206,7 +225,9 @@ def _score_movie_for_user(
     if user_vec is not None and movie.item_embedding is not None:
         item_vec = np.asarray(movie.item_embedding, dtype=np.float32)
         cos_sim = float(np.dot(user_vec, item_vec))
-        neural_score = float(1.0 / (1.0 + np.exp(-3.5 * cos_sim)))
+        # Температура из обученной модели, а не жёстко зашитое 3.5.
+        temperature = max(0.5, min(20.0, float(neural_temperature)))
+        neural_score = float(1.0 / (1.0 + np.exp(-temperature * cos_sim)))
 
     # 3. Вайб-сходство + проверка прямого попадания по концептам и стеммам
     vibe_sim = 0.0
@@ -325,13 +346,18 @@ async def recommend_for_user(
     all_movies = list(movies_res.scalars().all())
     movies_by_id = {m.id: m for m in all_movies}
 
-    ratings_res = await db.execute(select(UserRating).where(UserRating.user_id == user_id))
+    ratings_res = await db.execute(
+        select(UserRating)
+        .where(UserRating.user_id == user_id)
+        .order_by(UserRating.updated_at.desc(), UserRating.id.desc())
+    )
     user_ratings = list(ratings_res.scalars().all())
 
     # Исключаем просмотренные (watched)
     watched_ids = {r.movie_id for r in user_ratings if r.status == "watched"}
 
     user_vec = _predict_user_vector(user_ratings, movies_by_id)
+    neural_temperature = _model_temperature()
     directors_w, cinematographers_w, actors_w, genres_w, criteria_w = _compute_person_weights(
         user_ratings, movies_by_id
     )
@@ -380,6 +406,7 @@ async def recommend_for_user(
             query_stems=query_stems,
             active_concepts=active_concepts,
             favorite_actors=favorite_actors,
+            neural_temperature=neural_temperature,
         )
         rec = RecommendationItemOut(
             movie=MovieOut.model_validate(m),
@@ -418,7 +445,11 @@ async def recommend_for_team(
     all_movies = list(movies_res.scalars().all())
     movies_by_id = {m.id: m for m in all_movies}
 
-    ratings_res = await db.execute(select(UserRating).where(UserRating.user_id.in_(user_ids)))
+    ratings_res = await db.execute(
+        select(UserRating)
+        .where(UserRating.user_id.in_(user_ids))
+        .order_by(UserRating.updated_at.desc(), UserRating.id.desc())
+    )
     all_ratings = list(ratings_res.scalars().all())
 
     ratings_by_user: dict[int, list[UserRating]] = defaultdict(list)
@@ -433,6 +464,7 @@ async def recommend_for_team(
                 disliked_by_any.add(r.movie_id)
 
     favorite_by_user = await _load_favorite_actor_keys(db, user_ids)
+    neural_temperature = _model_temperature()
 
     user_profiles = {}
     for uid in user_ids:
@@ -480,6 +512,7 @@ async def recommend_for_team(
                 genres_w=g_w,
                 criteria_w=cr_w,
                 favorite_actors=fav_set,
+                neural_temperature=neural_temperature,
             )
             per_user_scores.append(sc)
             total_favorite_hits += fav_hits

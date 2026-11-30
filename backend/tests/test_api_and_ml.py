@@ -48,16 +48,65 @@ def test_two_tower_forward_pass():
     B, H = 2, 4
     vibe = torch.randn(B, VIBE_DIM)
     num = torch.randn(B, NUM_NUMERIC_FEATS)
-    ent = torch.randint(0, 100, (B, 24))
+    ent = torch.randint(1, 100, (B, 24))
+    ent_type = torch.randint(1, 5, (B, 24))
 
     h_emb = torch.randn(B, H, ITEM_EMB_DIM)
     h_sig = torch.rand(B, H, 1) * 2 - 1
     h_crit = torch.zeros(B, H, NUM_CRITERIA)
     h_mask = torch.ones(B, H)
 
-    probs = model(vibe, num, ent, h_emb, h_sig, h_crit, h_mask)
+    probs = model(vibe, num, ent, h_emb, h_sig, h_crit, h_mask, ent_type)
     assert probs.shape == (B,)
     assert torch.all((probs >= 0.0) & (probs <= 1.0))
+
+    # Обратная совместимость: без типов все сущности считаются одним типом.
+    probs_default = model(vibe, num, ent, h_emb, h_sig, h_crit, h_mask)
+    assert probs_default.shape == (B,)
+
+
+def test_training_metrics_and_soft_labels():
+    from ml.train_two_tower import _auc, _ndcg_at_k, _soft_label
+
+    assert _soft_label(-1.0) == 0.0
+    assert abs(_soft_label(0.0) - 0.5) < 1e-9
+    assert _soft_label(1.0) == 1.0
+    # Идеальное разделение классов
+    assert _auc([0.0, 0.0, 1.0, 1.0], [0.1, 0.2, 0.8, 0.9]) == 1.0
+    # Одинаковые скоры — случайное угадывание
+    assert _auc([0.0, 1.0], [0.5, 0.5]) == 0.5
+    # Идеальный порядок в NDCG
+    assert _ndcg_at_k([1.0, 0.0], [0.9, 0.1]) == 1.0
+
+
+def test_movie_tensors_entity_types():
+    from app.models import Movie
+    from ml.train_two_tower import MAX_ENTITIES, movie_to_tensors
+
+    movie = Movie(
+        id=1001,
+        title_ru="Тест",
+        title_orig="Test",
+        release_year=2020,
+        runtime_minutes=120,
+        overview="",
+        genres=["Драма"],
+        countries=[],
+        directors=["Режиссер"],
+        cinematographers=["Оператор"],
+        cast_members=["Актер"],
+        keywords=[],
+        criteria_profile={},
+        vibe_embedding=[0.0] * VIBE_DIM,
+    )
+    vibe, numeric, entities, entity_types = movie_to_tensors(movie)
+
+    assert len(vibe) == VIBE_DIM
+    assert len(numeric) == NUM_NUMERIC_FEATS
+    assert len(entities) == MAX_ENTITIES == len(entity_types)
+    # Жанр -> режиссер -> оператор -> актер
+    assert entity_types[:4] == [1, 2, 3, 4]
+    assert all(t == 0 for t in entity_types[4:])
 
 
 def test_favorite_actor_bonus_and_tiebreak():

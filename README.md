@@ -42,6 +42,7 @@ pip install -r requirements.txt
 python -m scripts.seed_movies
 
 # Обучить собственную Two-Tower нейросеть и записать 64d эмбеддинги в PostgreSQL
+# (после изменений архитектуры/признаков переобучите — старый checkpoint несовместим)
 python -m ml.train_two_tower
 
 # Запустить API сервер
