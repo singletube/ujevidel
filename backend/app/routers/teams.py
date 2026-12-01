@@ -7,17 +7,26 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.auth import decode_access_token, get_current_user
+from app.auth import (
+    create_access_token,
+    decode_access_token,
+    get_current_user,
+    hash_password,
+)
 from app.database import AsyncSessionLocal, get_db
 from app.models import Movie, Team, TeamMember, TeamVote, User
 from app.schemas import (
+    GuestJoinRequest,
+    GuestJoinResponse,
     MovieOut,
     TeamCandidateOut,
     TeamCreateRequest,
     TeamGenerateRequest,
     TeamMemberOut,
+    TeamPreviewOut,
     TeamStateOut,
     TeamVoteRequest,
+    UserPublic,
 )
 from ml.recommender import recommend_for_team
 
@@ -55,6 +64,55 @@ ws_manager = TeamConnectionManager()
 def _generate_team_code(length: int = 6) -> str:
     alphabet = string.ascii_uppercase + string.digits
     return "".join(secrets.choice(alphabet) for _ in range(length))
+
+
+# Комната на большую компанию теряет смысл: Least Misery начинает штрафовать
+# любой фильм, а гостевые аккаунты проще спамить. Держим верхнюю границу.
+MAX_TEAM_MEMBERS = 12
+
+GUEST_AVATAR_PALETTE = (
+    "#6366f1",
+    "#ec4899",
+    "#10b981",
+    "#f59e0b",
+    "#06b6d4",
+    "#8b5cf6",
+    "#ef4444",
+)
+
+
+async def _create_guest_user(db: AsyncSession, display_name: str) -> User:
+    """
+    Создаёт временного пользователя для входа в комнату по ссылке.
+
+    Это полноценная запись User (нужна для TeamMember, голосов и токена),
+    но с случайными username/email и неизвестным паролем. Позже такого
+    гостя можно «привязать» к настоящему аккаунту отдельным флоу.
+    """
+    name = display_name.strip()[:60] or "Гость"
+
+    for _ in range(5):
+        suffix = secrets.token_hex(4)
+        username = f"guest_{suffix}"
+        existing = await db.execute(select(User).where(User.username == username))
+        if existing.scalar_one_or_none() is not None:
+            continue
+
+        guest = User(
+            username=username,
+            email=f"{username}@guest.local",
+            display_name=name,
+            password_hash=hash_password(secrets.token_urlsafe(16)),
+            avatar_color=secrets.choice(GUEST_AVATAR_PALETTE),
+        )
+        db.add(guest)
+        await db.flush()
+        return guest
+
+    raise HTTPException(
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        detail="Не удалось создать гостевой аккаунт",
+    )
 
 
 async def _load_team_by_code(db: AsyncSession, code: str) -> Team:
@@ -199,6 +257,67 @@ async def get_team(
 ):
     team = await _load_team_by_code(db, code)
     return await _build_team_state(db, team)
+
+
+@router.get("/api/teams/{code}/preview", response_model=TeamPreviewOut)
+async def get_team_preview(
+    code: str,
+    db: AsyncSession = Depends(get_db),
+):
+    """Публичный экран приглашения: показать комнату до регистрации/входа."""
+    team = await _load_team_by_code(db, code)
+    host = next(
+        (m.user for m in team.members if m.user_id == team.host_user_id), None
+    )
+    return TeamPreviewOut(
+        code=team.code,
+        name=team.name,
+        host_display_name=host.display_name if host else "Организатор",
+        member_count=len(team.members),
+        status=team.status,
+        vibe_prompt=team.vibe_prompt,
+    )
+
+
+@router.post(
+    "/api/teams/{code}/join-guest",
+    response_model=GuestJoinResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def join_team_as_guest(
+    code: str,
+    payload: GuestJoinRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Вход в комнату по ссылке без регистрации.
+
+    Создаёт гостевого пользователя, добавляет его в комнату и сразу
+    возвращает токен — дальше фронтенд работает как с обычным аккаунтом.
+    """
+    team = await _load_team_by_code(db, code)
+    if len(team.members) >= MAX_TEAM_MEMBERS:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="В комнате уже максимум участников",
+        )
+
+    guest = await _create_guest_user(db, payload.display_name)
+    db.add(TeamMember(team_id=team.id, user_id=guest.id))
+    await db.commit()
+
+    team = await _load_team_by_code(db, code)
+    state = await _build_team_state(db, team)
+    await ws_manager.broadcast(
+        team.code, {"type": "team_updated", "state": state.model_dump(mode="json")}
+    )
+
+    token = create_access_token(guest.id, guest.username)
+    return GuestJoinResponse(
+        access_token=token,
+        user=UserPublic.model_validate(guest),
+        team=state,
+    )
 
 
 @router.post("/api/teams/{code}/generate", response_model=TeamStateOut)

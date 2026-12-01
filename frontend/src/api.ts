@@ -6,10 +6,12 @@ import type {
   CalibrationSubmitResult,
   CollectionItem,
   FavoriteActor,
+  GuestJoinResponse,
   Movie,
   RateMovieResponse,
   RecommendationItem,
   TasteProfile,
+  TeamPreview,
   TeamState,
   User,
 } from './types'
@@ -183,6 +185,15 @@ export const api = {
   joinTeam: (code: string) =>
     request<TeamState>(`/api/teams/${encodeURIComponent(code)}/join`, {
       method: 'POST',
+    }),
+
+  getTeamPreview: (code: string) =>
+    request<TeamPreview>(`/api/teams/${encodeURIComponent(code)}/preview`),
+
+  joinTeamAsGuest: (code: string, display_name: string) =>
+    request<GuestJoinResponse>(`/api/teams/${encodeURIComponent(code)}/join-guest`, {
+      method: 'POST',
+      body: JSON.stringify({ display_name }),
     }),
 
   getTeam: (code: string) => request<TeamState>(`/api/teams/${encodeURIComponent(code)}`),

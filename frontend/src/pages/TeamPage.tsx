@@ -1,10 +1,16 @@
 import { useEffect, useRef, useState } from 'react'
-import { Copy, Crown, PartyPopper, Play, ThumbsDown, ThumbsUp, Users } from 'lucide-react'
+import { Copy, Crown, PartyPopper, Play, Share2, ThumbsDown, ThumbsUp, Users } from 'lucide-react'
 import { api, getToken } from '../api'
 import { MoviePosterArt } from '../components/MoviePosterArt'
 import type { TeamState, User } from '../types'
 
-export function TeamPage({ currentUser }: { currentUser: User }) {
+interface TeamPageProps {
+  currentUser: User
+  initialCode?: string | null
+  onCodeConsumed?: () => void
+}
+
+export function TeamPage({ currentUser, initialCode, onCodeConsumed }: TeamPageProps) {
   const [team, setTeam] = useState<TeamState | null>(null)
   const [teamName, setTeamName] = useState('Киновечер')
   const [vibePrompt, setVibePrompt] = useState('')
@@ -12,7 +18,31 @@ export function TeamPage({ currentUser }: { currentUser: User }) {
   const [joinCode, setJoinCode] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
+  const [inviteCopied, setInviteCopied] = useState(false)
   const wsRef = useRef<WebSocket | null>(null)
+
+  // Автовход в комнату по ссылке-приглашению (?join=CODE).
+  useEffect(() => {
+    if (!initialCode) return
+    let alive = true
+    setError(null)
+    api
+      .joinTeam(initialCode.trim().toUpperCase())
+      .then((joined) => {
+        if (!alive) return
+        setTeam(joined)
+        setVibePrompt(joined.vibe_prompt)
+        onCodeConsumed?.()
+      })
+      .catch((err) => {
+        if (!alive) return
+        setError(err instanceof Error ? err.message : 'Комната не найдена')
+        onCodeConsumed?.()
+      })
+    return () => {
+      alive = false
+    }
+  }, [initialCode])
 
   useEffect(() => {
     if (!team?.code) return
@@ -89,6 +119,26 @@ export function TeamPage({ currentUser }: { currentUser: User }) {
     await navigator.clipboard.writeText(team.code)
     setCopied(true)
     setTimeout(() => setCopied(false), 1800)
+  }
+
+  const shareInvite = async () => {
+    if (!team) return
+    const url = `${window.location.origin}/?join=${team.code}`
+    if (navigator.share) {
+      try {
+        await navigator.share({
+          title: 'Киновечер в УжеВидел',
+          text: `Присоединяйся к комнате «${team.name}» и выбери фильм вместе`,
+          url,
+        })
+        return
+      } catch {
+        // Пользователь отменил системный шаринг — просто копируем ссылку.
+      }
+    }
+    await navigator.clipboard.writeText(url)
+    setInviteCopied(true)
+    setTimeout(() => setInviteCopied(false), 1800)
   }
 
   if (!team) {
@@ -196,6 +246,15 @@ export function TeamPage({ currentUser }: { currentUser: User }) {
             </div>
           ))}
         </div>
+
+        <button
+          type="button"
+          onClick={() => void shareInvite()}
+          className="w-full py-2 rounded-xl bg-indigo-500/10 hover:bg-indigo-500/20 border border-indigo-500/30 text-indigo-300 text-xs font-semibold flex items-center justify-center gap-1.5"
+        >
+          <Share2 className="w-3.5 h-3.5" />
+          {inviteCopied ? 'Ссылка скопирована' : 'Пригласить по ссылке'}
+        </button>
 
         <div className="flex gap-2 pt-1">
           <input

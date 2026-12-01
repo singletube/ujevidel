@@ -1091,3 +1091,90 @@ async def test_onboarding_calibration_flow():
         )
         ids2 = {m["id"] for m in deck2.json()}
         assert ids2.isdisjoint({m["id"] for m in chosen})
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_team_guest_invite_flow():
+    from uuid import uuid4
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        suffix = uuid4().hex[:8]
+        host_token, _ = await _register(
+            client,
+            f"host_{suffix}",
+            f"host_{suffix}@test.local",
+            "Хост",
+        )
+        host_headers = {"Authorization": f"Bearer {host_token}"}
+
+        created = await client.post(
+            "/api/teams",
+            headers=host_headers,
+            json={
+                "name": "Киновечер",
+                "vibe_prompt": "осенний триллер",
+                "allow_rewatch": False,
+            },
+        )
+        assert created.status_code == 201, created.text
+        code = created.json()["code"]
+
+        # Публичный preview доступен без авторизации.
+        preview = await client.get(f"/api/teams/{code}/preview")
+        assert preview.status_code == 200, preview.text
+        preview_data = preview.json()
+        assert preview_data["code"] == code
+        assert preview_data["name"] == "Киновечер"
+        assert preview_data["member_count"] == 1
+        assert preview_data["host_display_name"] == "Хост"
+
+        # Гостевой вход без регистрации.
+        guest_res = await client.post(
+            f"/api/teams/{code}/join-guest",
+            json={"display_name": "Гость Аня"},
+        )
+        assert guest_res.status_code == 201, guest_res.text
+        guest_payload = guest_res.json()
+        guest = guest_payload["user"]
+        guest_token = guest_payload["access_token"]
+        guest_headers = {"Authorization": f"Bearer {guest_token}"}
+
+        assert guest["display_name"] == "Гость Аня"
+        assert guest["username"].startswith("guest_")
+        assert any(
+            m["user_id"] == guest["id"] for m in guest_payload["team"]["members"]
+        )
+        assert len(guest_payload["team"]["members"]) == 2
+
+        # Токен гостя — обычный токен: работает /me, комната и голоса.
+        me = await client.get("/api/auth/me", headers=guest_headers)
+        assert me.status_code == 200, me.text
+        assert me.json()["id"] == guest["id"]
+
+        generated = await client.post(
+            f"/api/teams/{code}/generate",
+            headers=guest_headers,
+            json={"vibe_prompt": "", "allow_rewatch": False, "limit": 5},
+        )
+        assert generated.status_code == 200, generated.text
+        state = generated.json()
+        assert len(state["candidates"]) >= 3
+
+        movie_id = state["candidates"][0]["movie"]["id"]
+        voted = await client.post(
+            f"/api/teams/{code}/vote",
+            headers=guest_headers,
+            json={"movie_id": movie_id, "vote": "like"},
+        )
+        assert voted.status_code == 200, voted.text
+        candidate = next(
+            c for c in voted.json()["candidates"] if c["movie"]["id"] == movie_id
+        )
+        assert guest["id"] in candidate["liked_by_user_ids"]
+
+        missing = await client.post(
+            "/api/teams/ZZZZZZ/join-guest",
+            json={"display_name": "Никто"},
+        )
+        assert missing.status_code == 404

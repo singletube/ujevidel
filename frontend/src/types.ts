@@ -150,6 +150,22 @@ export interface TeamState {
   candidates: TeamCandidate[]
 }
 
+export interface TeamPreview {
+  code: string
+  name: string
+  host_display_name: string
+  member_count: number
+  status: 'lobby' | 'voting' | 'matched'
+  vibe_prompt: string
+}
+
+export interface GuestJoinResponse {
+  access_token: string
+  token_type: string
+  user: User
+  team: TeamState
+}
+
 export type CriteriaGroup =
   | 'Сюжет и смысл'
   | 'Визуал и звук'

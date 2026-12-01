@@ -287,3 +287,25 @@ class TeamStateOut(BaseModel):
     matched_movie: MovieOut | None = None
     members: list[TeamMemberOut]
     candidates: list[TeamCandidateOut]
+
+
+class TeamPreviewOut(BaseModel):
+    """Публичная информация о комнате для экрана приглашения (без авторизации)."""
+
+    code: str
+    name: str
+    host_display_name: str
+    member_count: int
+    status: str
+    vibe_prompt: str
+
+
+class GuestJoinRequest(BaseModel):
+    display_name: str = Field(min_length=1, max_length=60)
+
+
+class GuestJoinResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    user: UserPublic
+    team: TeamStateOut

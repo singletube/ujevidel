@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Compass, Film, Layers, User as UserIcon, Users } from 'lucide-react'
 import { api, getToken, setToken } from './api'
 import { AuthScreen } from './components/AuthScreen'
+import { JoinTeamScreen } from './components/JoinTeamScreen'
 import { OnboardingCalibration } from './components/OnboardingCalibration'
 import { DiscoverPage } from './pages/DiscoverPage'
 import { ProfilePage } from './pages/ProfilePage'
@@ -11,12 +12,35 @@ import type { User } from './types'
 
 type Tab = 'swipe' | 'discover' | 'team' | 'profile'
 
+function readInviteCode(): string | null {
+  const raw = new URLSearchParams(window.location.search).get('join')
+  const code = raw?.trim().toUpperCase()
+  return code || null
+}
+
+function clearJoinParam(): void {
+  const url = new URL(window.location.href)
+  if (!url.searchParams.has('join')) return
+  url.searchParams.delete('join')
+  window.history.replaceState(
+    {},
+    '',
+    `${url.pathname}${url.search}${url.hash}`
+  )
+}
+
 export function App() {
   const [user, setUser] = useState<User | null>(null)
   const [checkingAuth, setCheckingAuth] = useState(true)
   const [onboarding, setOnboarding] = useState<'checking' | 'show' | 'done'>(
     'checking'
   )
+  const [inviteCode, setInviteCode] = useState<string | null>(() =>
+    readInviteCode()
+  )
+  const [initialTeamCode, setInitialTeamCode] = useState<string | null>(null)
+  // Гость пришёл по ссылке в комнату — не отвлекаем его калибровкой сразу.
+  const [suppressOnboarding, setSuppressOnboarding] = useState(false)
   const [tab, setTab] = useState<Tab>('swipe')
 
   useEffect(() => {
@@ -36,6 +60,10 @@ export function App() {
   useEffect(() => {
     if (!user) {
       setOnboarding('checking')
+      return
+    }
+    if (suppressOnboarding) {
+      setOnboarding('done')
       return
     }
     const key = `ujevidel_onboarded_${user.id}`
@@ -63,13 +91,35 @@ export function App() {
     return () => {
       alive = false
     }
-  }, [user])
+  }, [user, suppressOnboarding])
 
   if (checkingAuth) {
     return (
       <div className="min-h-screen bg-zinc-950 flex items-center justify-center text-zinc-400 text-sm">
         Загрузка УжеВидел...
       </div>
+    )
+  }
+
+  if (inviteCode) {
+    return (
+      <JoinTeamScreen
+        code={inviteCode}
+        currentUser={user}
+        onJoined={(joinedUser, code) => {
+          setUser(joinedUser)
+          setInviteCode(null)
+          setInitialTeamCode(code)
+          setTab('team')
+          setSuppressOnboarding(true)
+          setOnboarding('done')
+          clearJoinParam()
+        }}
+        onSkip={() => {
+          setInviteCode(null)
+          clearJoinParam()
+        }}
+      />
     )
   }
 
@@ -141,13 +191,22 @@ export function App() {
       <main className="pt-2">
         {tab === 'swipe' && <SwipeDeckPage />}
         {tab === 'discover' && <DiscoverPage />}
-        {tab === 'team' && <TeamPage currentUser={user} />}
+        {tab === 'team' && (
+          <TeamPage
+            currentUser={user}
+            initialCode={initialTeamCode}
+            onCodeConsumed={() => setInitialTeamCode(null)}
+          />
+        )}
         {tab === 'profile' && (
           <ProfilePage
             user={user}
             onLogout={() => {
               setToken(null)
               setUser(null)
+              setInitialTeamCode(null)
+              setSuppressOnboarding(false)
+              setTab('swipe')
             }}
           />
         )}
