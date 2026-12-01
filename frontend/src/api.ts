@@ -11,6 +11,7 @@ import type {
   RateMovieResponse,
   RecommendationItem,
   SubscriptionActivateResponse,
+  SubscriptionEvent,
   SubscriptionPlan,
   SubscriptionStatus,
   TasteProfile,
@@ -220,6 +221,9 @@ export const api = {
 
   getSubscriptionStatus: () =>
     request<SubscriptionStatus>('/api/subscriptions/status'),
+
+  getSubscriptionHistory: (limit = 20) =>
+    request<SubscriptionEvent[]>(`/api/subscriptions/history?limit=${limit}`),
 
   activateSubscription: (code: string) =>
     request<SubscriptionActivateResponse>('/api/subscriptions/activate', {

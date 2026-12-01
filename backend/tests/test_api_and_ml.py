@@ -1207,6 +1207,12 @@ async def test_subscription_code_activation_flow():
         assert status_data["remaining_seconds"] == 0
         assert {p["key"] for p in status_data["plans"]} == set(SUBSCRIPTION_PLANS)
 
+        empty_history = await client.get(
+            "/api/subscriptions/history", headers=headers
+        )
+        assert empty_history.status_code == 200
+        assert empty_history.json() == []
+
         hour_code = f"UJ-TEST-{suffix[:4].upper()}-HOUR"
         day_code = f"UJ-TEST-{suffix[:4].upper()}-DAY1"
         async with AsyncSessionLocal() as db:
@@ -1274,3 +1280,21 @@ async def test_subscription_code_activation_flow():
         assert me.status_code == 200, me.text
         assert me.json()["subscription_active"] is True
         assert me.json()["subscription_until"] is not None
+
+        # История: два события, новые сверху, с корректными снимками.
+        history_res = await client.get(
+            "/api/subscriptions/history", headers=headers
+        )
+        assert history_res.status_code == 200, history_res.text
+        history = history_res.json()
+        assert len(history) == 2
+        assert history[0]["plan"] == "day"
+        assert history[0]["kind"] == "extension"
+        assert history[0]["code"] == day_code
+        assert history[0]["duration_seconds"] == 86400
+        assert history[0]["previous_until"] is not None
+        assert history[1]["plan"] == "hour"
+        assert history[1]["kind"] == "activation"
+        assert history[1]["code"] == hour_code
+        assert history[1]["previous_until"] is None
+        assert history[1]["new_until"] == activated_data["subscription_until"]

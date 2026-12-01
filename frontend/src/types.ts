@@ -38,6 +38,19 @@ export interface SubscriptionActivateResponse {
   active: boolean
 }
 
+export interface SubscriptionEvent {
+  id: number
+  plan: string
+  plan_label: string
+  duration_seconds: number
+  kind: 'activation' | 'extension'
+  code?: string | null
+  batch?: string | null
+  previous_until?: string | null
+  new_until: string
+  created_at: string
+}
+
 export interface Movie {
   id: number
   imdb_id?: string | null

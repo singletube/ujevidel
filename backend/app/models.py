@@ -246,3 +246,38 @@ class SubscriptionCode(Base):
     @property
     def is_used(self) -> bool:
         return self.activated_at is not None
+
+
+class SubscriptionEvent(Base):
+    """
+    История продлений подписки.
+
+    Событие пишется в той же транзакции, что и активация кода, поэтому
+    история всегда совпадает с фактическим состоянием подписки. Поля
+    кода/тарифа дублируются снимком: даже если код или тариф изменятся,
+    чек останется корректным.
+    """
+
+    __tablename__ = "subscription_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    # Код мог быть удалён — снимок кода и партии остаётся в событии.
+    code_id: Mapped[int | None] = mapped_column(
+        ForeignKey("subscription_codes.id", ondelete="SET NULL"), nullable=True
+    )
+    code: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    batch: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    plan: Mapped[str] = mapped_column(String(16), nullable=False)
+    duration_seconds: Mapped[int] = mapped_column(Integer, nullable=False)
+    # activation — подписка была неактивна; extension — продление активной.
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    previous_until: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    new_until: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )

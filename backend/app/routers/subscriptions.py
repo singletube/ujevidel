@@ -1,13 +1,14 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import get_current_user
 from app.database import get_db
-from app.models import SubscriptionCode, User
+from app.models import SubscriptionCode, SubscriptionEvent, User
 from app.schemas import (
     SubscriptionActivateRequest,
     SubscriptionActivateResponse,
+    SubscriptionEventOut,
     SubscriptionPlanOut,
     SubscriptionStatusOut,
 )
@@ -53,6 +54,37 @@ async def get_subscription_status(
     )
 
 
+@router.get("/history", response_model=list[SubscriptionEventOut])
+async def get_subscription_history(
+    limit: int = Query(default=50, ge=1, le=200),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """История активаций и продлений текущего пользователя, новые сверху."""
+    result = await db.execute(
+        select(SubscriptionEvent)
+        .where(SubscriptionEvent.user_id == current_user.id)
+        .order_by(SubscriptionEvent.created_at.desc(), SubscriptionEvent.id.desc())
+        .limit(limit)
+    )
+    events = result.scalars().all()
+    return [
+        SubscriptionEventOut(
+            id=event.id,
+            plan=event.plan,
+            plan_label=plan_label(event.plan),
+            duration_seconds=event.duration_seconds,
+            kind=event.kind,
+            code=event.code,
+            batch=event.batch,
+            previous_until=event.previous_until,
+            new_until=event.new_until,
+            created_at=event.created_at,
+        )
+        for event in events
+    ]
+
+
 @router.post("/activate", response_model=SubscriptionActivateResponse)
 async def activate_subscription_code(
     payload: SubscriptionActivateRequest,
@@ -91,13 +123,31 @@ async def activate_subscription_code(
     )
 
     now = utcnow()
-    current_user.subscription_until = subscription_end(
-        current_user.subscription_until,
+    previous_until = current_user.subscription_until
+    new_until = subscription_end(
+        previous_until,
         subscription_code.duration_seconds,
         now=now,
     )
+    event_kind = "extension" if is_active(previous_until, now=now) else "activation"
+
+    current_user.subscription_until = new_until
     subscription_code.activated_at = now
     subscription_code.activated_by_user_id = current_user.id
+    # Чек пишется в той же транзакции: история не расходится с состоянием.
+    db.add(
+        SubscriptionEvent(
+            user_id=current_user.id,
+            code_id=subscription_code.id,
+            code=subscription_code.code,
+            batch=subscription_code.batch,
+            plan=subscription_code.plan,
+            duration_seconds=subscription_code.duration_seconds,
+            kind=event_kind,
+            previous_until=previous_until,
+            new_until=new_until,
+        )
+    )
     await db.commit()
     await db.refresh(current_user)
 

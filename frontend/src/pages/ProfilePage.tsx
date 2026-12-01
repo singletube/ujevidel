@@ -7,6 +7,7 @@ import { getMoviePosterCandidates } from '../components/MoviePosterArt'
 import {
   CRITERIA_OPTIONS,
   type CollectionItem,
+  type SubscriptionEvent,
   type SubscriptionStatus,
   type TasteProfile,
   type User,
@@ -44,6 +45,7 @@ export function ProfilePage({ user, onLogout }: ProfilePageProps) {
   const [profile, setProfile] = useState<TasteProfile | null>(null)
   const [collection, setCollection] = useState<CollectionItem[]>([])
   const [subscription, setSubscription] = useState<SubscriptionStatus | null>(null)
+  const [subscriptionHistory, setSubscriptionHistory] = useState<SubscriptionEvent[]>([])
   const [codeInput, setCodeInput] = useState('')
   const [activating, setActivating] = useState(false)
   const [subscriptionMsg, setSubscriptionMsg] = useState<{
@@ -57,14 +59,16 @@ export function ProfilePage({ user, onLogout }: ProfilePageProps) {
   const [training, setTraining] = useState(false)
 
   const loadData = async () => {
-    const [p, col, sub] = await Promise.all([
+    const [p, col, sub, hist] = await Promise.all([
       api.getTasteProfile(),
       api.getCollection(),
       api.getSubscriptionStatus(),
+      api.getSubscriptionHistory(),
     ])
     setProfile(p)
     setCollection(col)
     setSubscription(sub)
+    setSubscriptionHistory(hist)
   }
 
   useEffect(() => {
@@ -79,12 +83,12 @@ export function ProfilePage({ user, onLogout }: ProfilePageProps) {
     setSubscriptionMsg(null)
     try {
       const res = await api.activateSubscription(code)
-      setSubscription((prev) => ({
-        active: res.active,
-        subscription_until: res.subscription_until,
-        remaining_seconds: res.remaining_seconds,
-        plans: prev?.plans ?? [],
-      }))
+      const [sub, hist] = await Promise.all([
+        api.getSubscriptionStatus(),
+        api.getSubscriptionHistory(),
+      ])
+      setSubscription(sub)
+      setSubscriptionHistory(hist)
       setCodeInput('')
       setSubscriptionMsg({ ok: true, text: res.message })
     } catch (err) {
@@ -225,6 +229,31 @@ export function ProfilePage({ user, onLogout }: ProfilePageProps) {
             {subscriptionMsg.ok && <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />}
             {subscriptionMsg.text}
           </p>
+        )}
+
+        {subscriptionHistory.length > 0 && (
+          <div className="space-y-1.5">
+            <div className="text-xs font-semibold text-zinc-300">История продлений</div>
+            {subscriptionHistory.slice(0, 5).map((event) => (
+              <div
+                key={event.id}
+                className="flex items-center justify-between gap-2 rounded-xl bg-zinc-950/70 border border-zinc-800 px-3 py-2"
+              >
+                <div className="min-w-0">
+                  <div className="text-xs text-zinc-200 font-medium truncate">
+                    {event.kind === 'activation' ? 'Активация' : 'Продление'} ·{' '}
+                    {event.plan_label}
+                  </div>
+                  <div className="text-[10px] text-zinc-500">
+                    {formatUntil(event.created_at)} · до {formatUntil(event.new_until)}
+                  </div>
+                </div>
+                <span className="text-[10px] text-zinc-500 font-mono shrink-0">
+                  {event.code ?? '—'}
+                </span>
+              </div>
+            ))}
+          </div>
         )}
       </div>
 

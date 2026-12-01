@@ -122,6 +122,19 @@ class SubscriptionActivateResponse(BaseModel):
     active: bool
 
 
+class SubscriptionEventOut(BaseModel):
+    id: int
+    plan: str
+    plan_label: str
+    duration_seconds: int
+    kind: str
+    code: str | None = None
+    batch: str | None = None
+    previous_until: datetime | None = None
+    new_until: datetime
+    created_at: datetime
+
+
 # --- Movies & Ratings ---
 class MovieOut(BaseModel):
     id: int
