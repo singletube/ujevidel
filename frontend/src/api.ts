@@ -1,6 +1,9 @@
 import type {
   ActorSearchItem,
   AuthResponse,
+  CalibrationRating,
+  CalibrationStatus,
+  CalibrationSubmitResult,
   CollectionItem,
   FavoriteActor,
   Movie,
@@ -73,6 +76,18 @@ export const api = {
     request<Movie[]>(
       `/api/movies/deck?limit=${limit}&search=${encodeURIComponent(search)}`
     ),
+
+  getCalibrationStatus: () =>
+    request<CalibrationStatus>('/api/movies/calibration/status'),
+
+  getCalibration: (limit = 15) =>
+    request<Movie[]>(`/api/movies/calibration?limit=${limit}`),
+
+  submitCalibration: (ratings: CalibrationRating[]) =>
+    request<CalibrationSubmitResult>('/api/movies/calibration', {
+      method: 'POST',
+      body: JSON.stringify({ ratings }),
+    }),
 
   getCollection: (status?: string) =>
     request<CollectionItem[]>(

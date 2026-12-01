@@ -1010,3 +1010,84 @@ def test_personal_model_is_cached_and_retrained_on_edit():
         99, ratings, movies, None, weights, 3.5
     )
     assert third is not first
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_onboarding_calibration_flow():
+    from uuid import uuid4
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        suffix = uuid4().hex[:8]
+        token, _ = await _register(
+            client,
+            f"calib_{suffix}",
+            f"calib_{suffix}@test.local",
+            "Калибровка",
+        )
+        headers = {"Authorization": f"Bearer {token}"}
+
+        status_res = await client.get(
+            "/api/movies/calibration/status", headers=headers
+        )
+        assert status_res.status_code == 200, status_res.text
+        assert status_res.json()["needs_calibration"] is True
+        assert status_res.json()["rated_count"] == 0
+
+        deck_res = await client.get(
+            "/api/movies/calibration?limit=10", headers=headers
+        )
+        assert deck_res.status_code == 200, deck_res.text
+        deck = deck_res.json()
+        assert len(deck) >= 5
+        assert len({m["id"] for m in deck}) == len(deck)
+        # Колода должна быть разнообразной, а не пятнадцать триллеров подряд.
+        genres = {g for movie in deck for g in movie["genres"]}
+        assert len(genres) >= 3
+
+        chosen = deck[:6]
+        payload = []
+        for i, movie in enumerate(chosen):
+            if i < 3:
+                payload.append(
+                    {
+                        "movie_id": movie["id"],
+                        "status": "watched",
+                        "quick_verdict": "like",
+                    }
+                )
+            elif i < 5:
+                payload.append(
+                    {
+                        "movie_id": movie["id"],
+                        "status": "watched",
+                        "quick_verdict": "dislike",
+                    }
+                )
+            else:
+                payload.append(
+                    {"movie_id": movie["id"], "status": "not_watched"}
+                )
+        # Несуществующий фильм пропускается, а не ломает всю пачку.
+        payload.append({"movie_id": 999_999_999, "status": "not_watched"})
+
+        submit_res = await client.post(
+            "/api/movies/calibration", headers=headers, json={"ratings": payload}
+        )
+        assert submit_res.status_code == 200, submit_res.text
+        result = submit_res.json()
+        assert result["saved"] == 6
+        assert result["skipped"] == 1
+
+        after = await client.get(
+            "/api/movies/calibration/status", headers=headers
+        )
+        assert after.json()["rated_count"] == 5
+        assert after.json()["needs_calibration"] is False
+
+        # Повторная колода уже не содержит оценённые фильмы.
+        deck2 = await client.get(
+            "/api/movies/calibration?limit=10", headers=headers
+        )
+        ids2 = {m["id"] for m in deck2.json()}
+        assert ids2.isdisjoint({m["id"] for m in chosen})

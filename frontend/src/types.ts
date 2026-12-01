@@ -60,6 +60,24 @@ export interface RateMovieResponse {
   ask_criteria_feedback: 'positive' | 'negative' | null
 }
 
+export interface CalibrationRating {
+  movie_id: number
+  status: 'watched' | 'watchlist' | 'not_watched'
+  quick_verdict?: 'like' | 'dislike' | null
+  score?: number | null
+}
+
+export interface CalibrationStatus {
+  rated_count: number
+  min_ratings: number
+  needs_calibration: boolean
+}
+
+export interface CalibrationSubmitResult {
+  saved: number
+  skipped: number
+}
+
 export interface RecommendationItem {
   movie: Movie
   match_score: number

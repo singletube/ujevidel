@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Compass, Film, Layers, User as UserIcon, Users } from 'lucide-react'
 import { api, getToken, setToken } from './api'
 import { AuthScreen } from './components/AuthScreen'
+import { OnboardingCalibration } from './components/OnboardingCalibration'
 import { DiscoverPage } from './pages/DiscoverPage'
 import { ProfilePage } from './pages/ProfilePage'
 import { SwipeDeckPage } from './pages/SwipeDeckPage'
@@ -13,6 +14,9 @@ type Tab = 'swipe' | 'discover' | 'team' | 'profile'
 export function App() {
   const [user, setUser] = useState<User | null>(null)
   const [checkingAuth, setCheckingAuth] = useState(true)
+  const [onboarding, setOnboarding] = useState<'checking' | 'show' | 'done'>(
+    'checking'
+  )
   const [tab, setTab] = useState<Tab>('swipe')
 
   useEffect(() => {
@@ -28,6 +32,39 @@ export function App() {
       .finally(() => setCheckingAuth(false))
   }, [])
 
+  // Показываем калибровку тем, у кого ещё нет достаточной истории оценок.
+  useEffect(() => {
+    if (!user) {
+      setOnboarding('checking')
+      return
+    }
+    const key = `ujevidel_onboarded_${user.id}`
+    if (localStorage.getItem(key)) {
+      setOnboarding('done')
+      return
+    }
+
+    let alive = true
+    setOnboarding('checking')
+    api
+      .getCalibrationStatus()
+      .then((status) => {
+        if (!alive) return
+        if (status.needs_calibration) {
+          setOnboarding('show')
+        } else {
+          localStorage.setItem(key, '1')
+          setOnboarding('done')
+        }
+      })
+      .catch(() => {
+        if (alive) setOnboarding('done')
+      })
+    return () => {
+      alive = false
+    }
+  }, [user])
+
   if (checkingAuth) {
     return (
       <div className="min-h-screen bg-zinc-950 flex items-center justify-center text-zinc-400 text-sm">
@@ -38,6 +75,27 @@ export function App() {
 
   if (!user) {
     return <AuthScreen onSuccess={setUser} />
+  }
+
+  if (onboarding === 'checking') {
+    return (
+      <div className="min-h-screen bg-zinc-950 flex items-center justify-center text-zinc-400 text-sm">
+        Готовим профиль вкуса...
+      </div>
+    )
+  }
+
+  if (onboarding === 'show') {
+    const key = `ujevidel_onboarded_${user.id}`
+    return (
+      <OnboardingCalibration
+        displayName={user.display_name}
+        onDone={() => {
+          localStorage.setItem(key, '1')
+          setOnboarding('done')
+        }}
+      />
+    )
   }
 
   const navItems: { id: Tab; label: string; icon: typeof Layers }[] = [

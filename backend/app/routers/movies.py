@@ -2,7 +2,7 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import desc, select
+from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -13,6 +13,9 @@ from app.kp_client import search_and_import_from_kp
 from app.models import Movie, User, UserRating
 from app.schemas import (
     CRITERIA_LABELS,
+    CalibrationStatusOut,
+    CalibrationSubmitRequest,
+    CalibrationSubmitResponse,
     CollectionItemOut,
     MovieOut,
     RateMovieRequest,
@@ -26,6 +29,93 @@ router = APIRouter(prefix="/api/movies", tags=["movies"])
 
 def _is_valid_criterion(key: str) -> bool:
     return key in CRITERIA_LABELS or (key.startswith("actor:") and len(key) > 6)
+
+
+# Порядок жанров для онбординга: сначала максимально разные по настроению,
+# чтобы калибровка не свелась к пятнадцати триллерам подряд.
+CALIBRATION_GENRE_ORDER = (
+    "Драма",
+    "Комедия",
+    "Триллер",
+    "Фантастика",
+    "Боевик",
+    "Криминал",
+    "Приключения",
+    "Мелодрама",
+    "Ужасы",
+    "Фэнтези",
+    "Детектив",
+    "Анимация",
+    "Военный",
+    "История",
+    "Биография",
+    "Семейный",
+    "Мюзикл",
+)
+MIN_CALIBRATION_RATINGS = 5
+
+
+def _title_root(movie: Movie) -> str:
+    """Корень названия без подзаголовка: отсекает сиквелы одной франшизы."""
+    return movie.title_ru.split(":")[0].strip().lower()
+
+
+def _pick_diverse_movies(pool: list[Movie], limit: int) -> list[Movie]:
+    """Круговая выборка по жанрам без повторов режиссёров и франшиз."""
+    if limit <= 0:
+        return []
+
+    buckets: dict[str, list[Movie]] = {}
+    for movie in pool:
+        genres = movie.genres or []
+        genre = next((g for g in CALIBRATION_GENRE_ORDER if g in genres), None)
+        if genre is None:
+            genre = genres[0] if genres else "Другое"
+        buckets.setdefault(genre, []).append(movie)
+
+    ordered = [g for g in CALIBRATION_GENRE_ORDER if g in buckets]
+    ordered += [g for g in buckets if g not in ordered]
+
+    picked: list[Movie] = []
+    seen_ids: set[int] = set()
+    seen_roots: set[str] = set()
+    seen_directors: set[str] = set()
+
+    while len(picked) < limit:
+        progressed = False
+        for genre in ordered:
+            bucket = buckets[genre]
+            candidate: Movie | None = None
+            while bucket:
+                movie = bucket.pop(0)
+                if movie.id in seen_ids:
+                    continue
+                root = _title_root(movie)
+                director = (movie.directors or [None])[0]
+                director_key = director.strip().lower() if director else None
+                if root in seen_roots:
+                    continue
+                if director_key and director_key in seen_directors:
+                    continue
+                candidate = movie
+                break
+
+            if candidate is None:
+                continue
+
+            seen_ids.add(candidate.id)
+            seen_roots.add(_title_root(candidate))
+            director = (candidate.directors or [None])[0]
+            if director:
+                seen_directors.add(director.strip().lower())
+            picked.append(candidate)
+            progressed = True
+            if len(picked) >= limit:
+                break
+
+        if not progressed:
+            break
+    return picked
 
 
 def _compute_criteria_prompt(
@@ -185,18 +275,132 @@ async def get_user_collection(
     ]
 
 
-@router.post("/{movie_id}/rate", response_model=RateMovieResponse)
-async def rate_movie(
-    movie_id: int,
-    payload: RateMovieRequest,
+@router.get("/calibration/status", response_model=CalibrationStatusOut)
+async def get_calibration_status(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    movie_res = await db.execute(select(Movie).where(Movie.id == movie_id))
-    movie = movie_res.scalar_one_or_none()
-    if movie is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Фильм не найден")
+    """Нужна ли пользователю быстрая калибровка вкуса при входе."""
+    rated_count = await db.scalar(
+        select(func.count())
+        .select_from(UserRating)
+        .where(
+            UserRating.user_id == current_user.id,
+            UserRating.status.in_(("watched", "watchlist")),
+        )
+    )
+    count = int(rated_count or 0)
+    return CalibrationStatusOut(
+        rated_count=count,
+        min_ratings=MIN_CALIBRATION_RATINGS,
+        needs_calibration=count < MIN_CALIBRATION_RATINGS,
+    )
 
+
+@router.get("/calibration", response_model=list[MovieOut])
+async def get_calibration_deck(
+    limit: int = Query(default=15, ge=5, le=30),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Колода для онбординга: популярные, но разные по жанрам фильмы,
+    которых пользователь ещё не оценивал.
+    """
+    rated_res = await db.execute(
+        select(UserRating.movie_id).where(UserRating.user_id == current_user.id)
+    )
+    rated_ids = set(rated_res.scalars().all())
+
+    stmt = (
+        select(Movie)
+        .where(~Movie.title_ru.ilike("%сериал%"))
+        .where(Movie.imdb_rating.is_not(None))
+        .where(Movie.imdb_rating >= 6.0)
+        .where(Movie.id.not_in(rated_ids) if rated_ids else True)
+        .order_by(
+            Movie.imdb_votes.desc().nullslast(),
+            Movie.imdb_rating.desc().nullslast(),
+        )
+        .limit(max(limit * 20, 120))
+    )
+    pool = list((await db.execute(stmt)).scalars().all())
+
+    picked = _pick_diverse_movies(pool, limit)
+    if len(picked) < limit:
+        chosen = {m.id for m in picked}
+        for movie in pool:
+            if movie.id in chosen:
+                continue
+            picked.append(movie)
+            chosen.add(movie.id)
+            if len(picked) >= limit:
+                break
+
+    return [MovieOut.model_validate(m) for m in picked]
+
+
+@router.post("/calibration", response_model=CalibrationSubmitResponse)
+async def submit_calibration(
+    payload: CalibrationSubmitRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Пакетно сохраняет оценки онбординга и сбрасывает кэши рекомендаций."""
+    movie_ids = {item.movie_id for item in payload.ratings}
+    movies_res = await db.execute(select(Movie).where(Movie.id.in_(movie_ids)))
+    movies_by_id = {m.id: m for m in movies_res.scalars().all()}
+
+    saved = 0
+    skipped = 0
+    seen_movie_ids: set[int] = set()
+    for item in payload.ratings:
+        if item.movie_id in seen_movie_ids:
+            skipped += 1
+            continue
+        seen_movie_ids.add(item.movie_id)
+
+        movie = movies_by_id.get(item.movie_id)
+        if movie is None:
+            skipped += 1
+            continue
+
+        await _apply_rating(
+            db,
+            current_user.id,
+            movie,
+            RateMovieRequest(
+                status=item.status,
+                quick_verdict=item.quick_verdict,
+                score=item.score,
+            ),
+        )
+        saved += 1
+
+    if saved:
+        await db.commit()
+        # Новые оценки должны сразу попасть в вектор вкуса и персональный ранкер.
+        from ml.recommender import clear_user_vector_cache
+
+        clear_user_vector_cache()
+    else:
+        await db.rollback()
+
+    return CalibrationSubmitResponse(saved=saved, skipped=skipped)
+
+
+async def _apply_rating(
+    db: AsyncSession,
+    user_id: int,
+    movie: Movie,
+    payload: RateMovieRequest,
+) -> UserRating:
+    """
+    Создаёт или обновляет оценку пользователя без коммита.
+
+    Вынесено из эндпоинта, чтобы онбординг-калибровка сохраняла пачку
+    оценок одним коммитом и с той же валидацией критериев.
+    """
     # Валидируем ключи критериев и актеров actor:<Name> (None означает "не трогать существующие при обновлении")
     valid_liked = (
         [c for c in payload.liked_criteria if _is_valid_criterion(c)]
@@ -218,16 +422,16 @@ async def rate_movie(
 
     existing_res = await db.execute(
         select(UserRating).where(
-            UserRating.user_id == current_user.id,
-            UserRating.movie_id == movie_id,
+            UserRating.user_id == user_id,
+            UserRating.movie_id == movie.id,
         )
     )
     rating = existing_res.scalar_one_or_none()
 
     if rating is None:
         rating = UserRating(
-            user_id=current_user.id,
-            movie_id=movie_id,
+            user_id=user_id,
+            movie_id=movie.id,
             status=payload.status,
             quick_verdict=quick_verdict,
             score=None if (payload.status != "watched" or payload.clear_score) else payload.score,
@@ -253,6 +457,22 @@ async def rate_movie(
             if valid_disliked is not None:
                 rating.disliked_criteria = valid_disliked
 
+    return rating
+
+
+@router.post("/{movie_id}/rate", response_model=RateMovieResponse)
+async def rate_movie(
+    movie_id: int,
+    payload: RateMovieRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    movie_res = await db.execute(select(Movie).where(Movie.id == movie_id))
+    movie = movie_res.scalar_one_or_none()
+    if movie is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Фильм не найден")
+
+    rating = await _apply_rating(db, current_user.id, movie, payload)
     await db.commit()
     await db.refresh(rating)
 

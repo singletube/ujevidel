@@ -176,6 +176,40 @@ class RateMovieResponse(BaseModel):
     ask_criteria_feedback: Literal["positive", "negative"] | None = None
 
 
+# --- Онбординг-калибровка ---
+class CalibrationRating(BaseModel):
+    movie_id: int
+    status: Literal["watched", "watchlist", "not_watched"] = "watched"
+    quick_verdict: Literal["like", "dislike"] | None = None
+    score: float | None = Field(default=None, ge=1.0, le=10.0)
+
+    @model_validator(mode="after")
+    def _require_signal(self) -> "CalibrationRating":
+        # «Просмотрен», но без вердикта и без оценки — это не сигнал вкуса.
+        if (
+            self.status == "watched"
+            and self.quick_verdict is None
+            and self.score is None
+        ):
+            raise ValueError("Для просмотренного фильма нужен вердикт или оценка")
+        return self
+
+
+class CalibrationSubmitRequest(BaseModel):
+    ratings: list[CalibrationRating] = Field(min_length=1, max_length=50)
+
+
+class CalibrationSubmitResponse(BaseModel):
+    saved: int
+    skipped: int
+
+
+class CalibrationStatusOut(BaseModel):
+    rated_count: int
+    min_ratings: int
+    needs_calibration: bool
+
+
 # --- Recommendations ---
 class RecommendationItemOut(BaseModel):
     movie: MovieOut
