@@ -1,5 +1,11 @@
 import type {
   ActorSearchItem,
+  AdminBatch,
+  AdminCode,
+  AdminGenerateCodesResponse,
+  AdminLoginResponse,
+  AdminUser,
+  AdminUserHistory,
   AuthResponse,
   CalibrationRating,
   CalibrationStatus,
@@ -21,6 +27,17 @@ import type {
 } from './types'
 
 const TOKEN_KEY = 'ujevidel_token'
+const ADMIN_TOKEN_KEY = 'ujevidel_admin_token'
+
+export class ApiError extends Error {
+  status: number
+
+  constructor(message: string, status: number) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+  }
+}
 
 export function getToken(): string | null {
   return localStorage.getItem(TOKEN_KEY)
@@ -31,6 +48,18 @@ export function setToken(token: string | null): void {
     localStorage.setItem(TOKEN_KEY, token)
   } else {
     localStorage.removeItem(TOKEN_KEY)
+  }
+}
+
+export function getAdminToken(): string | null {
+  return sessionStorage.getItem(ADMIN_TOKEN_KEY)
+}
+
+export function setAdminToken(token: string | null): void {
+  if (token) {
+    sessionStorage.setItem(ADMIN_TOKEN_KEY, token)
+  } else {
+    sessionStorage.removeItem(ADMIN_TOKEN_KEY)
   }
 }
 
@@ -53,7 +82,34 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     } catch {
       // ignore
     }
-    throw new Error(detail)
+    throw new ApiError(detail, res.status)
+  }
+  return res.json() as Promise<T>
+}
+
+async function adminRequest<T>(
+  path: string,
+  init: RequestInit = {}
+): Promise<T> {
+  const token = getAdminToken()
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...(init.headers as Record<string, string> | undefined),
+  }
+  if (token) {
+    headers.Authorization = `Bearer ${token}`
+  }
+
+  const res = await fetch(path, { ...init, headers })
+  if (!res.ok) {
+    let detail = `Ошибка ${res.status}`
+    try {
+      const data = await res.json()
+      if (data.detail) detail = data.detail
+    } catch {
+      // ignore
+    }
+    throw new ApiError(detail, res.status)
   }
   return res.json() as Promise<T>
 }
@@ -230,4 +286,55 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ code }),
     }),
+
+  adminLogin: (secret: string) =>
+    request<AdminLoginResponse>('/api/admin/login', {
+      method: 'POST',
+      body: JSON.stringify({ secret }),
+    }),
+
+  adminListBatches: () =>
+    adminRequest<AdminBatch[]>('/api/admin/subscriptions/batches'),
+
+  adminListCodes: (
+    params: {
+      state?: 'all' | 'free' | 'used'
+      batch?: string
+      limit?: number
+      offset?: number
+    } = {}
+  ) => {
+    const sp = new URLSearchParams()
+    if (params.state) sp.set('state', params.state)
+    if (params.batch) sp.set('batch', params.batch)
+    if (params.limit) sp.set('limit', String(params.limit))
+    if (params.offset) sp.set('offset', String(params.offset))
+    return adminRequest<AdminCode[]>(
+      `/api/admin/subscriptions/codes?${sp.toString()}`
+    )
+  },
+
+  adminGenerateCodes: (payload: {
+    plan: string
+    count: number
+    batch?: string | null
+  }) =>
+    adminRequest<AdminGenerateCodesResponse>('/api/admin/subscriptions/codes', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  adminRevokeCode: (code: string) =>
+    adminRequest<{ status: string; code: string }>(
+      `/api/admin/subscriptions/codes/${encodeURIComponent(code)}`,
+      { method: 'DELETE' }
+    ),
+
+  adminSearchUsers: (query: string) =>
+    adminRequest<AdminUser[]>(
+      `/api/admin/users?query=${encodeURIComponent(query)}`
+    ),
+
+  adminUserHistory: (userId: number) =>
+    adminRequest<AdminUserHistory>(`/api/admin/users/${userId}/history`),
 }

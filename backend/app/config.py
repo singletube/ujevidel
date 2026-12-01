@@ -11,6 +11,14 @@ class Settings(BaseSettings):
     jwt_algorithm: str = "HS256"
     jwt_expire_minutes: int = 10080  # 7 дней
 
+    # Админ-панель. Пустой ADMIN_SECRET полностью отключает доступ.
+    admin_secret: str = ""
+    admin_token_minutes: int = 480
+
+    # Ограничение на попытки ввода кода подписки.
+    subscription_code_attempts: int = 10
+    subscription_code_window_seconds: int = 600
+
     tmdb_api_key: str = ""
     kinopoisk_api_key: str = ""
     kinopoisk_dev_key: str = ""

@@ -1,10 +1,12 @@
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import get_current_user
+from app.config import settings
 from app.database import get_db
 from app.models import SubscriptionCode, SubscriptionEvent, User
+from app.rate_limit import subscription_code_limiter
 from app.schemas import (
     SubscriptionActivateRequest,
     SubscriptionActivateResponse,
@@ -88,6 +90,7 @@ async def get_subscription_history(
 @router.post("/activate", response_model=SubscriptionActivateResponse)
 async def activate_subscription_code(
     payload: SubscriptionActivateRequest,
+    request: Request,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -98,6 +101,20 @@ async def activate_subscription_code(
     запроса не смогут погасить один и тот же код. Продление идёт от конца
     текущей подписки, если она ещё активна.
     """
+    # Защита от перебора: лимит на пользователя и отдельный, более мягкий —
+    # на IP (у одного человека может быть несколько аккаунтов за NAT).
+    client_host = request.client.host if request.client else "unknown"
+    await subscription_code_limiter.check(
+        f"sub-user:{current_user.id}",
+        settings.subscription_code_attempts,
+        settings.subscription_code_window_seconds,
+    )
+    await subscription_code_limiter.check(
+        f"sub-ip:{client_host}",
+        settings.subscription_code_attempts * 10,
+        settings.subscription_code_window_seconds,
+    )
+
     code = normalize_code(payload.code)
 
     result = await db.execute(

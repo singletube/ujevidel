@@ -1,6 +1,16 @@
 import { useEffect, useState } from 'react'
-import { Brain, CheckCircle2, Crown, KeyRound, LogOut, Pencil, RefreshCw, Search } from 'lucide-react'
-import { api } from '../api'
+import {
+  Brain,
+  CheckCircle2,
+  Crown,
+  KeyRound,
+  LogOut,
+  Pencil,
+  RefreshCw,
+  Search,
+  Shield,
+} from 'lucide-react'
+import { api, ApiError } from '../api'
 import { EditRatingModal } from '../components/EditRatingModal'
 import { FavoriteActorsCard } from '../components/FavoriteActorsCard'
 import { getMoviePosterCandidates } from '../components/MoviePosterArt'
@@ -16,6 +26,7 @@ import {
 interface ProfilePageProps {
   user: User
   onLogout: () => void
+  onOpenAdmin?: () => void
 }
 
 const CRITERIA_MAP = Object.fromEntries(CRITERIA_OPTIONS.map((c) => [c.key, c]))
@@ -41,7 +52,7 @@ function formatRemaining(seconds: number): string {
   return `${Math.max(1, minutes)} мин`
 }
 
-export function ProfilePage({ user, onLogout }: ProfilePageProps) {
+export function ProfilePage({ user, onLogout, onOpenAdmin }: ProfilePageProps) {
   const [profile, setProfile] = useState<TasteProfile | null>(null)
   const [collection, setCollection] = useState<CollectionItem[]>([])
   const [subscription, setSubscription] = useState<SubscriptionStatus | null>(null)
@@ -110,6 +121,14 @@ export function ProfilePage({ user, onLogout }: ProfilePageProps) {
         `Модель обновлена (${res.device}), loss=${res.final_loss}, фильмов: ${res.movies_updated}`
       )
       await loadData()
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 403) {
+        setRetrainMsg('Дообучение модели доступно по активной подписке')
+      } else {
+        setRetrainMsg(
+          err instanceof Error ? err.message : 'Не удалось обучить модель'
+        )
+      }
     } finally {
       setTraining(false)
     }
@@ -140,14 +159,26 @@ export function ProfilePage({ user, onLogout }: ProfilePageProps) {
             <p className="text-xs text-zinc-400">@{user.username}</p>
           </div>
         </div>
-        <button
-          type="button"
-          onClick={onLogout}
-          className="px-3 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-xs font-medium flex items-center gap-1.5"
-        >
-          <LogOut className="w-3.5 h-3.5" />
-          Выйти
-        </button>
+        <div className="flex items-center gap-2">
+          {onOpenAdmin && (
+            <button
+              type="button"
+              onClick={onOpenAdmin}
+              title="Админ-панель"
+              className="p-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-400 hover:text-zinc-200"
+            >
+              <Shield className="w-3.5 h-3.5" />
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onLogout}
+            className="px-3 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-xs font-medium flex items-center gap-1.5"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            Выйти
+          </button>
+        </div>
       </div>
 
       <div className="rounded-3xl border border-zinc-800 bg-zinc-900/80 p-5 space-y-4">

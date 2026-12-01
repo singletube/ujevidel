@@ -25,25 +25,12 @@ from sqlalchemy import select
 
 from app.database import AsyncSessionLocal, init_db
 from app.models import SubscriptionCode
+from app.subscription_codes import create_subscription_codes
 from app.subscriptions import (
     SUBSCRIPTION_PLANS,
-    generate_code,
     normalize_code,
     plan_label,
-    plan_seconds,
 )
-
-
-async def _unique_code(db) -> str:
-    """Генерирует код, которого ещё нет в базе."""
-    for _ in range(10):
-        code = generate_code()
-        existing = await db.execute(
-            select(SubscriptionCode.id).where(SubscriptionCode.code == code)
-        )
-        if existing.scalar_one_or_none() is None:
-            return code
-    raise RuntimeError("Не удалось сгенерировать уникальный код")
 
 
 async def generate_codes(
@@ -52,28 +39,11 @@ async def generate_codes(
     batch: str | None = None,
 ) -> list[str]:
     """Создаёт `count` кодов тарифа `plan` и возвращает их список."""
-    if plan not in SUBSCRIPTION_PLANS:
-        raise ValueError(f"Неизвестный тариф: {plan}")
-    if count < 1:
-        raise ValueError("Количество кодов должно быть положительным")
-
     await init_db()
-    seconds = plan_seconds(plan)
-    codes: list[str] = []
     async with AsyncSessionLocal() as db:
-        for _ in range(count):
-            code = await _unique_code(db)
-            db.add(
-                SubscriptionCode(
-                    code=code,
-                    plan=plan,
-                    duration_seconds=seconds,
-                    batch=batch,
-                )
-            )
-            codes.append(code)
+        created = await create_subscription_codes(db, plan, count, batch)
         await db.commit()
-    return codes
+        return [item.code for item in created]
 
 
 async def list_codes(

@@ -43,6 +43,30 @@ async def _register(client: AsyncClient, username: str, email: str, name: str) -
     return data["access_token"], data["user"]["id"]
 
 
+async def _activate_subscription(
+    client: AsyncClient,
+    headers: dict,
+    plan: str = "year",
+    batch: str = "tests",
+) -> str:
+    """Создаёт код через сервис и активирует его. Возвращает код."""
+    from app.database import AsyncSessionLocal
+    from app.subscription_codes import create_subscription_codes
+
+    async with AsyncSessionLocal() as db:
+        created = await create_subscription_codes(db, plan, 1, batch=batch)
+        await db.commit()
+        code = created[0].code
+
+    res = await client.post(
+        "/api/subscriptions/activate",
+        headers=headers,
+        json={"code": code},
+    )
+    assert res.status_code == 200, res.text
+    return code
+
+
 def test_two_tower_forward_pass():
     model = MovieTwoTowerNet(emb_dim=ITEM_EMB_DIM)
     B, H = 2, 4
@@ -535,6 +559,8 @@ async def test_full_user_flow_vibe_and_team():
 
         h1 = {"Authorization": f"Bearer {tok1}"}
         h2 = {"Authorization": f"Bearer {tok2}"}
+        # Умный подбор — премиум-функция, для теста открываем подписку.
+        await _activate_subscription(client, h1)
 
         # 1. Получаем колоду
         deck_res = await client.get("/api/movies/deck?limit=15", headers=h1)
@@ -716,6 +742,8 @@ async def test_large_db_fuzzy_search_and_new_year_vibe():
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         tok, _ = await _register(client, "test_search_user", "search@test.local", "Искатель")
         headers = {"Authorization": f"Bearer {tok}"}
+        # Вайб-подбор требует активной подписки.
+        await _activate_subscription(client, headers)
 
         # Нечеткий поиск с перестановкой слов и е вместо ё
         f_res = await client.get(
@@ -1298,3 +1326,203 @@ async def test_subscription_code_activation_flow():
         assert history[1]["code"] == hour_code
         assert history[1]["previous_until"] is None
         assert history[1]["new_until"] == activated_data["subscription_until"]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_premium_recommendations_require_subscription():
+    from uuid import uuid4
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        suffix = uuid4().hex[:8]
+        token, _ = await _register(
+            client,
+            f"premium_{suffix}",
+            f"premium_{suffix}@test.local",
+            "Премиум",
+        )
+        headers = {"Authorization": f"Bearer {token}"}
+
+        # Без подписки умный подбор и дообучение закрыты.
+        denied = await client.get(
+            "/api/recommendations/personal",
+            params={"limit": 5},
+            headers=headers,
+        )
+        assert denied.status_code == 403
+        assert denied.headers.get("x-subscription-required") == "1"
+
+        retrain = await client.post(
+            "/api/recommendations/retrain", headers=headers
+        )
+        assert retrain.status_code == 403
+
+        # Профиль вкуса и колода остаются бесплатными.
+        profile = await client.get(
+            "/api/recommendations/taste-profile", headers=headers
+        )
+        assert profile.status_code == 200
+        deck = await client.get("/api/movies/deck?limit=5", headers=headers)
+        assert deck.status_code == 200
+
+        # После активации кода умный подбор открывается.
+        await _activate_subscription(client, headers)
+        allowed = await client.get(
+            "/api/recommendations/personal",
+            params={"limit": 5},
+            headers=headers,
+        )
+        assert allowed.status_code == 200, allowed.text
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_subscription_code_rate_limit():
+    from app.config import settings
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        from uuid import uuid4
+
+        suffix = uuid4().hex[:8]
+        token, _ = await _register(
+            client,
+            f"ratelimit_{suffix}",
+            f"ratelimit_{suffix}@test.local",
+            "Лимит",
+        )
+        headers = {"Authorization": f"Bearer {token}"}
+
+        old_attempts = settings.subscription_code_attempts
+        settings.subscription_code_attempts = 3
+        try:
+            for _ in range(3):
+                res = await client.post(
+                    "/api/subscriptions/activate",
+                    headers=headers,
+                    json={"code": "UJ-NOPE-NOPE-NOPE"},
+                )
+                assert res.status_code == 404
+            blocked = await client.post(
+                "/api/subscriptions/activate",
+                headers=headers,
+                json={"code": "UJ-NOPE-NOPE-NOPE"},
+            )
+            assert blocked.status_code == 429
+            assert blocked.headers.get("retry-after")
+        finally:
+            settings.subscription_code_attempts = old_attempts
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_admin_panel_flow():
+    from uuid import uuid4
+
+    from app.config import settings
+
+    old_secret = settings.admin_secret
+    settings.admin_secret = "test-admin-secret"
+    try:
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            suffix = uuid4().hex[:8]
+
+            # Без токена админ-API недоступен.
+            unauth = await client.get("/api/admin/subscriptions/batches")
+            assert unauth.status_code == 401
+
+            bad_login = await client.post(
+                "/api/admin/login", json={"secret": "wrong-secret"}
+            )
+            assert bad_login.status_code == 401
+
+            login = await client.post(
+                "/api/admin/login", json={"secret": "test-admin-secret"}
+            )
+            assert login.status_code == 200, login.text
+            admin_headers = {
+                "Authorization": f"Bearer {login.json()['access_token']}"
+            }
+
+            # Обычный пользовательский токен не даёт прав администратора.
+            user_token, user_id = await _register(
+                client,
+                f"admin_{suffix}",
+                f"admin_{suffix}@test.local",
+                "Админ Тест",
+            )
+            user_headers = {"Authorization": f"Bearer {user_token}"}
+            forbidden = await client.get("/api/admin/users", headers=user_headers)
+            assert forbidden.status_code == 403
+
+            batch = f"admin-test-{suffix}"
+            generated = await client.post(
+                "/api/admin/subscriptions/codes",
+                headers=admin_headers,
+                json={"plan": "month", "count": 2, "batch": batch},
+            )
+            assert generated.status_code == 201, generated.text
+            codes = generated.json()["codes"]
+            assert len(codes) == 2
+
+            listed = await client.get(
+                "/api/admin/subscriptions/codes",
+                params={"batch": batch},
+                headers=admin_headers,
+            )
+            assert listed.status_code == 200
+            assert len(listed.json()) == 2
+
+            batches = await client.get(
+                "/api/admin/subscriptions/batches", headers=admin_headers
+            )
+            row = next(
+                item for item in batches.json() if item["batch"] == batch
+            )
+            assert row["total"] == 2
+            assert row["used"] == 0
+            assert row["free"] == 2
+
+            found = await client.get(
+                "/api/admin/users",
+                params={"query": f"admin_{suffix}"},
+                headers=admin_headers,
+            )
+            assert found.status_code == 200
+            assert any(user["id"] == user_id for user in found.json())
+
+            # Пользователь активирует один код — он появляется в истории.
+            activated = await client.post(
+                "/api/subscriptions/activate",
+                headers=user_headers,
+                json={"code": codes[0]},
+            )
+            assert activated.status_code == 200, activated.text
+
+            history = await client.get(
+                f"/api/admin/users/{user_id}/history", headers=admin_headers
+            )
+            assert history.status_code == 200
+            history_data = history.json()
+            assert history_data["user"]["subscription_active"] is True
+            assert len(history_data["events"]) == 1
+            assert history_data["events"][0]["code"] == codes[0]
+
+            # Использованный код отозвать нельзя, свободный — можно.
+            revoke_used = await client.delete(
+                f"/api/admin/subscriptions/codes/{codes[0]}",
+                headers=admin_headers,
+            )
+            assert revoke_used.status_code == 409
+            revoke_free = await client.delete(
+                f"/api/admin/subscriptions/codes/{codes[1]}",
+                headers=admin_headers,
+            )
+            assert revoke_free.status_code == 200
+            remaining = await client.get(
+                "/api/admin/subscriptions/codes",
+                params={"batch": batch},
+                headers=admin_headers,
+            )
+            assert len(remaining.json()) == 1
+    finally:
+        settings.admin_secret = old_secret

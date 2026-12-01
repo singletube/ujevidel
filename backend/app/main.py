@@ -5,7 +5,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.database import init_db
-from app.routers import actors, auth, movies, recommendations, subscriptions, teams
+from app.routers import actors, admin, auth, movies, recommendations, subscriptions, teams
 from ml.vibe_encoder import hf_vibe_active
 
 
@@ -42,6 +42,7 @@ app.include_router(actors.router)
 app.include_router(recommendations.router)
 app.include_router(teams.router)
 app.include_router(subscriptions.router)
+app.include_router(admin.router)
 
 
 @app.get("/api/health")

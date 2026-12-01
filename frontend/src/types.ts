@@ -51,6 +51,53 @@ export interface SubscriptionEvent {
   created_at: string
 }
 
+export interface AdminLoginResponse {
+  access_token: string
+  token_type: string
+}
+
+export interface AdminCode {
+  code: string
+  plan: string
+  plan_label: string
+  duration_seconds: number
+  batch?: string | null
+  is_used: boolean
+  activated_at?: string | null
+  activated_by_user_id?: number | null
+  activated_by_username?: string | null
+  created_at: string
+}
+
+export interface AdminBatch {
+  batch?: string | null
+  total: number
+  used: number
+  free: number
+}
+
+export interface AdminGenerateCodesResponse {
+  plan: string
+  plan_label: string
+  count: number
+  codes: string[]
+}
+
+export interface AdminUser {
+  id: number
+  username: string
+  display_name: string
+  email: string
+  subscription_active: boolean
+  subscription_until?: string | null
+  created_at: string
+}
+
+export interface AdminUserHistory {
+  user: AdminUser
+  events: SubscriptionEvent[]
+}
+
 export interface Movie {
   id: number
   imdb_id?: string | null

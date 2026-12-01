@@ -135,6 +135,64 @@ class SubscriptionEventOut(BaseModel):
     created_at: datetime
 
 
+# --- Admin ---
+class AdminLoginRequest(BaseModel):
+    secret: str = Field(min_length=1, max_length=200)
+
+
+class AdminLoginResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+
+
+class AdminCodeOut(BaseModel):
+    code: str
+    plan: str
+    plan_label: str
+    duration_seconds: int
+    batch: str | None = None
+    is_used: bool
+    activated_at: datetime | None = None
+    activated_by_user_id: int | None = None
+    activated_by_username: str | None = None
+    created_at: datetime
+
+
+class AdminBatchOut(BaseModel):
+    batch: str | None = None
+    total: int
+    used: int
+    free: int
+
+
+class AdminGenerateCodesRequest(BaseModel):
+    plan: str
+    count: int = Field(default=1, ge=1, le=100)
+    batch: str | None = Field(default=None, max_length=64)
+
+
+class AdminGenerateCodesResponse(BaseModel):
+    plan: str
+    plan_label: str
+    count: int
+    codes: list[str]
+
+
+class AdminUserOut(BaseModel):
+    id: int
+    username: str
+    display_name: str
+    email: str
+    subscription_active: bool
+    subscription_until: datetime | None = None
+    created_at: datetime
+
+
+class AdminUserHistoryOut(BaseModel):
+    user: AdminUserOut
+    events: list[SubscriptionEventOut]
+
+
 # --- Movies & Ratings ---
 class MovieOut(BaseModel):
     id: int

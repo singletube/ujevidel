@@ -4,6 +4,7 @@ import { api, getToken, setToken } from './api'
 import { AuthScreen } from './components/AuthScreen'
 import { JoinTeamScreen } from './components/JoinTeamScreen'
 import { OnboardingCalibration } from './components/OnboardingCalibration'
+import { AdminPage } from './pages/AdminPage'
 import { DiscoverPage } from './pages/DiscoverPage'
 import { ProfilePage } from './pages/ProfilePage'
 import { SwipeDeckPage } from './pages/SwipeDeckPage'
@@ -29,6 +30,24 @@ function clearJoinParam(): void {
   )
 }
 
+function readAdminParam(): boolean {
+  return new URLSearchParams(window.location.search).get('admin') === '1'
+}
+
+function setAdminParam(open: boolean): void {
+  const url = new URL(window.location.href)
+  if (open) {
+    url.searchParams.set('admin', '1')
+  } else {
+    url.searchParams.delete('admin')
+  }
+  window.history.replaceState(
+    {},
+    '',
+    `${url.pathname}${url.search}${url.hash}`
+  )
+}
+
 export function App() {
   const [user, setUser] = useState<User | null>(null)
   const [checkingAuth, setCheckingAuth] = useState(true)
@@ -41,7 +60,18 @@ export function App() {
   const [initialTeamCode, setInitialTeamCode] = useState<string | null>(null)
   // Гость пришёл по ссылке в комнату — не отвлекаем его калибровкой сразу.
   const [suppressOnboarding, setSuppressOnboarding] = useState(false)
+  const [adminOpen, setAdminOpen] = useState(() => readAdminParam())
   const [tab, setTab] = useState<Tab>('swipe')
+
+  const openAdmin = () => {
+    setAdminOpen(true)
+    setAdminParam(true)
+  }
+
+  const closeAdmin = () => {
+    setAdminOpen(false)
+    setAdminParam(false)
+  }
 
   useEffect(() => {
     const token = getToken()
@@ -99,6 +129,10 @@ export function App() {
         Загрузка УжеВидел...
       </div>
     )
+  }
+
+  if (adminOpen) {
+    return <AdminPage onClose={closeAdmin} />
   }
 
   if (inviteCode) {
@@ -190,7 +224,9 @@ export function App() {
 
       <main className="pt-2">
         {tab === 'swipe' && <SwipeDeckPage />}
-        {tab === 'discover' && <DiscoverPage />}
+        {tab === 'discover' && (
+          <DiscoverPage onOpenSubscription={() => setTab('profile')} />
+        )}
         {tab === 'team' && (
           <TeamPage
             currentUser={user}
@@ -201,6 +237,7 @@ export function App() {
         {tab === 'profile' && (
           <ProfilePage
             user={user}
+            onOpenAdmin={openAdmin}
             onLogout={() => {
               setToken(null)
               setUser(null)

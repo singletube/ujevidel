@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth import get_current_user
+from app.auth import get_current_user, require_active_subscription
 from app.database import get_db
 from app.models import User
 from app.schemas import RecommendationItemOut, TasteProfileOut
@@ -26,7 +26,7 @@ async def get_personal_recommendations(
     year_from: int | None = Query(default=None),
     year_to: int | None = Query(default=None),
     limit: int = Query(default=15, ge=1, le=40),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_active_subscription),
     db: AsyncSession = Depends(get_db),
 ):
     return await recommend_for_user(
@@ -52,7 +52,7 @@ async def get_taste_profile(
 
 @router.post("/retrain")
 async def retrain_neural_model(
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_active_subscription),
     db: AsyncSession = Depends(get_db),
 ):
     metrics = await train_and_update_embeddings(db=db, epochs=12)

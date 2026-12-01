@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
-import { Bookmark, Check, Sparkles, SlidersHorizontal } from 'lucide-react'
-import { api } from '../api'
+import { Bookmark, Check, Crown, Sparkles, SlidersHorizontal } from 'lucide-react'
+import { api, ApiError } from '../api'
 import { EditRatingModal } from '../components/EditRatingModal'
 import { MoviePosterArt } from '../components/MoviePosterArt'
 import type { Movie, RecommendationItem } from '../types'
@@ -13,7 +13,11 @@ const VIBE_PRESETS = [
   'психологический триллер с твистом',
 ]
 
-export function DiscoverPage() {
+interface DiscoverPageProps {
+  onOpenSubscription?: () => void
+}
+
+export function DiscoverPage({ onOpenSubscription }: DiscoverPageProps) {
   const [query, setQuery] = useState('')
   const [minKp, setMinKp] = useState('')
   const [minImdb, setMinImdb] = useState('')
@@ -21,6 +25,7 @@ export function DiscoverPage() {
   const [showFilters, setShowFilters] = useState(false)
   const [items, setItems] = useState<RecommendationItem[]>([])
   const [loading, setLoading] = useState(true)
+  const [needsSubscription, setNeedsSubscription] = useState(false)
   const [actionedIds, setActionedIds] = useState<Record<number, string>>({})
   const [ratingMovie, setRatingMovie] = useState<Movie | null>(null)
 
@@ -35,6 +40,12 @@ export function DiscoverPage() {
         limit: 15,
       })
       setItems(res)
+      setNeedsSubscription(false)
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 403) {
+        setNeedsSubscription(true)
+        setItems([])
+      }
     } finally {
       setLoading(false)
     }
@@ -53,6 +64,36 @@ export function DiscoverPage() {
       ...prev,
       [movieId]: status === 'watchlist' ? 'В «Буду смотреть»' : 'Отмечено просмотренным',
     }))
+  }
+
+  if (needsSubscription) {
+    return (
+      <div className="max-w-2xl mx-auto px-3 pb-24 pt-3">
+        <div className="rounded-3xl border border-amber-500/30 bg-gradient-to-br from-amber-500/10 via-zinc-900 to-indigo-950/30 p-6 text-center space-y-3">
+          <div className="w-14 h-14 mx-auto rounded-2xl bg-gradient-to-br from-amber-400 to-pink-500 flex items-center justify-center shadow-lg shadow-amber-500/20">
+            <Crown className="w-7 h-7 text-white" />
+          </div>
+          <h2 className="text-lg font-bold text-white">
+            Умный подбор — по подписке
+          </h2>
+          <p className="text-sm text-zinc-400 max-w-md mx-auto">
+            Вайб-поиск и персональные рекомендации открываются с активной
+            подпиской. Оценки, колода и «Тима» остаются бесплатными.
+          </p>
+          <button
+            type="button"
+            onClick={onOpenSubscription}
+            className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-semibold"
+          >
+            Открыть подписку
+          </button>
+          <p className="text-[11px] text-zinc-500">
+            Код активации вводится в профиле — на час, день, месяц, 3 месяца или
+            год.
+          </p>
+        </div>
+      </div>
+    )
   }
 
   return (
