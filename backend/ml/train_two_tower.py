@@ -6,8 +6,10 @@
 
 import asyncio
 import copy
+import logging
 import math
 import random
+from collections import defaultdict
 from pathlib import Path
 
 import numpy as np
@@ -19,6 +21,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.database import AsyncSessionLocal, init_db
 from app.models import Movie, UserRating
 from ml.device import get_compute_device, get_device_label
+from ml.features import (
+    compute_person_weights_from_pairs,
+    heuristic_taste_score,
+    rating_to_signal,
+    soft_label as _soft_label,
+)
 from ml.models.two_tower import (
     CRITERIA_ORDER,
     ITEM_EMB_DIM,
@@ -27,12 +35,20 @@ from ml.models.two_tower import (
     MovieTwoTowerNet,
     hash_entity,
 )
+from ml.ranker import (
+    RANKER_CHECKPOINT,
+    RANKER_FEATURES,
+    RankerNet,
+    build_ranker_features,
+)
 from ml.vibe_encoder import VIBE_DIM, encode_vibe_text
 
 CHECKPOINT_DIR = Path(__file__).resolve().parent / "checkpoints"
 CHECKPOINT_PATH = CHECKPOINT_DIR / "two_tower.pt"
 MAX_ENTITIES = 24
 MAX_HISTORY = 32
+
+logger = logging.getLogger(__name__)
 
 
 def _clip01(value: float) -> float:
@@ -100,47 +116,6 @@ def movie_to_tensors(
         entity_types.append(0)
 
     return vibe, numeric, entities, entity_types
-
-
-def rating_to_signal(rating: UserRating) -> tuple[float, list[float]]:
-    """Переводит оценку пользователя и теги критериев в сигнал для UserTower."""
-    if rating.score is not None:
-        sig = (rating.score - 5.5) / 4.5  # [-1, 1]
-    elif rating.quick_verdict == "like":
-        sig = 0.65
-    elif rating.quick_verdict == "dislike":
-        sig = -0.65
-    else:
-        sig = 0.0
-
-    liked = set(rating.liked_criteria or [])
-    disliked = set(rating.disliked_criteria or [])
-    crit_vec = []
-    for c in CRITERIA_ORDER:
-        if c in liked:
-            crit_vec.append(1.0)
-        elif c in disliked:
-            crit_vec.append(-1.0)
-        else:
-            crit_vec.append(0.0)
-
-    # Теги конкретных актеров (actor:<Имя>) не входят в CRITERIA_ORDER,
-    # поэтому учитываем их через ближайшие аспекты — «Актерская игра» и «Характеры».
-    # Так выбор любимого актера реально влияет на вектор вкуса нейросети.
-    actor_liked = any(c.startswith("actor:") for c in liked)
-    actor_disliked = any(c.startswith("actor:") for c in disliked)
-    if actor_liked or actor_disliked:
-        sign = 1.0 if actor_liked else -1.0
-        for key in ("acting", "characters"):
-            idx = CRITERIA_ORDER.index(key)
-            if crit_vec[idx] == 0.0:
-                crit_vec[idx] = sign
-    return float(max(-1.0, min(1.0, sig))), crit_vec
-
-
-def _soft_label(signal: float) -> float:
-    """Переводит сигнал [-1, 1] в мягкую цель [0, 1] вместо жёсткого 0/1."""
-    return float(max(0.0, min(1.0, (signal + 1.0) / 2.0)))
 
 
 def _profile_to_crit(movie: Movie, sign: float = 1.0) -> list[float]:
@@ -389,6 +364,246 @@ def _evaluate(
     }
 
 
+def _neural_score(
+    model: MovieTwoTowerNet,
+    user_vec: torch.Tensor,
+    item_vec: torch.Tensor,
+) -> float:
+    with torch.no_grad():
+        logit = model.logit_scale * torch.dot(user_vec, item_vec)
+        return float(torch.sigmoid(logit).item())
+
+
+def _ranker_sample_features(
+    model: MovieTwoTowerNet,
+    movie: Movie,
+    hist_pairs: list[tuple[Movie, float, list[float]]],
+    movie_feats: dict[int, tuple[list[float], list[float], list[int], list[int]]],
+    device: torch.device,
+) -> list[float]:
+    weights = compute_person_weights_from_pairs(hist_pairs)
+    neural = 0.5
+    if hist_pairs:
+        user_vec = _user_vector(model, hist_pairs, movie_feats, device)
+        item_vec = _item_vector(model, movie, movie_feats, device)
+        neural = _neural_score(model, user_vec, item_vec)
+    return build_ranker_features(movie, neural, weights)
+
+
+def _build_ranker_rows(
+    model: MovieTwoTowerNet,
+    samples: list[dict],
+    movie_feats: dict[int, tuple[list[float], list[float], list[int], list[int]]],
+    device: torch.device,
+) -> list[tuple[list[float], float]]:
+    rows: list[tuple[list[float], float]] = []
+    for item in samples:
+        hist_pairs = item.get("hist_full") or item.get("hist") or []
+        features = _ranker_sample_features(
+            model, item["target"], hist_pairs, movie_feats, device
+        )
+        rows.append((features, float(item["label"])))
+    return rows
+
+
+def _build_ranker_val_entries(
+    model: MovieTwoTowerNet,
+    val_groups: dict[
+        int,
+        tuple[
+            list[tuple[Movie, float, list[float]]],
+            list[tuple[Movie, float]],
+        ],
+    ],
+    movie_feats: dict[int, tuple[list[float], list[float], list[int], list[int]]],
+    device: torch.device,
+) -> list[dict]:
+    entries: list[dict] = []
+    for uid, (hist_pairs, targets) in val_groups.items():
+        if not targets:
+            continue
+        weights = compute_person_weights_from_pairs(hist_pairs)
+        user_vec = (
+            _user_vector(model, hist_pairs, movie_feats, device) if hist_pairs else None
+        )
+        for movie, label in targets:
+            neural = 0.5
+            if user_vec is not None:
+                item_vec = _item_vector(model, movie, movie_feats, device)
+                neural = _neural_score(model, user_vec, item_vec)
+            entries.append(
+                {
+                    "group": uid,
+                    "features": build_ranker_features(movie, neural, weights),
+                    "neural": neural,
+                    "weights": weights,
+                    "movie": movie,
+                    "label": label,
+                }
+            )
+    return entries
+
+
+def _evaluate_ranker(
+    ranker: RankerNet,
+    entries: list[dict],
+    device: torch.device,
+) -> dict:
+    if not entries:
+        return {
+            "auc": 0.0,
+            "ndcg10": 0.0,
+            "heuristic_auc": 0.0,
+            "heuristic_ndcg10": 0.0,
+            "samples": 0,
+        }
+
+    ranker.eval()
+    labels: list[float] = []
+    ranker_scores: list[float] = []
+    heuristic_scores: list[float] = []
+    groups: dict[int, tuple[list[float], list[float], list[float]]] = defaultdict(
+        lambda: ([], [], [])
+    )
+
+    with torch.no_grad():
+        for entry in entries:
+            x = torch.tensor(
+                [entry["features"]], dtype=torch.float32, device=device
+            )
+            ranker_score = float(torch.sigmoid(ranker(x)).item())
+            heuristic_score = heuristic_taste_score(
+                entry["movie"], entry["neural"], entry["weights"]
+            )
+
+            label = float(entry["label"])
+            labels.append(label)
+            ranker_scores.append(ranker_score)
+            heuristic_scores.append(heuristic_score)
+
+            group_labels, group_ranker, group_heuristic = groups[entry["group"]]
+            group_labels.append(label)
+            group_ranker.append(ranker_score)
+            group_heuristic.append(heuristic_score)
+
+    ranker_ndcg = [_ndcg_at_k(g[0], g[1], k=10) for g in groups.values()]
+    heuristic_ndcg = [_ndcg_at_k(g[0], g[2], k=10) for g in groups.values()]
+    return {
+        "auc": round(_auc(labels, ranker_scores), 4),
+        "ndcg10": round(float(np.mean(ranker_ndcg)), 4) if ranker_ndcg else 0.0,
+        "heuristic_auc": round(_auc(labels, heuristic_scores), 4),
+        "heuristic_ndcg10": round(float(np.mean(heuristic_ndcg)), 4) if heuristic_ndcg else 0.0,
+        "samples": len(labels),
+    }
+
+
+def _train_ranker(
+    model: MovieTwoTowerNet,
+    movie_feats: dict[int, tuple[list[float], list[float], list[int], list[int]]],
+    real_samples: list[dict],
+    synth_samples: list[dict],
+    val_groups: dict,
+    device: torch.device,
+    epochs: int = 50,
+) -> dict:
+    """Обучает MLP-ранкер на тех же признаках, что использует инференс."""
+    real_rows = _build_ranker_rows(model, real_samples, movie_feats, device)
+    synth_rows = _build_ranker_rows(model, synth_samples, movie_feats, device)
+    if not real_rows and not synth_rows:
+        return {"trained": False, "reason": "Недостаточно данных для ранкера"}
+
+    # Реальные оценки важнее синтетики — как и при обучении двух башен.
+    train_rows = synth_rows + real_rows * 3
+    val_entries = _build_ranker_val_entries(model, val_groups, movie_feats, device)
+
+    ranker = RankerNet(in_dim=len(RANKER_FEATURES)).to(device)
+    optimizer = torch.optim.AdamW(ranker.parameters(), lr=1e-3, weight_decay=1e-4)
+    criterion = nn.BCEWithLogitsLoss()
+
+    best_state = copy.deepcopy(ranker.state_dict())
+    best_auc = -1.0
+    best_metrics: dict | None = None
+    stale = 0
+    patience = 8
+    history: list[dict] = []
+    last_loss = 0.0
+
+    batch_size = 64
+    for epoch in range(epochs):
+        ranker.train()
+        random.shuffle(train_rows)
+        total_loss = 0.0
+        steps = 0
+
+        for start in range(0, len(train_rows), batch_size):
+            batch = train_rows[start : start + batch_size]
+            if not batch:
+                continue
+            x = torch.tensor(
+                [row[0] for row in batch], dtype=torch.float32, device=device
+            )
+            y = torch.tensor(
+                [row[1] for row in batch], dtype=torch.float32, device=device
+            )
+            loss = criterion(ranker(x), y)
+            optimizer.zero_grad()
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(ranker.parameters(), max_norm=5.0)
+            optimizer.step()
+            total_loss += float(loss.item())
+            steps += 1
+
+        last_loss = total_loss / max(1, steps)
+        if val_entries:
+            metrics = _evaluate_ranker(ranker, val_entries, device)
+            history.append(
+                {
+                    "epoch": epoch + 1,
+                    "loss": round(last_loss, 4),
+                    "ranker_auc": metrics["auc"],
+                    "heuristic_auc": metrics["heuristic_auc"],
+                }
+            )
+            if metrics["samples"] > 0 and metrics["auc"] > best_auc:
+                best_auc = metrics["auc"]
+                best_metrics = metrics
+                best_state = copy.deepcopy(ranker.state_dict())
+                stale = 0
+            else:
+                stale += 1
+                if stale >= patience:
+                    break
+        else:
+            history.append({"epoch": epoch + 1, "loss": round(last_loss, 4)})
+
+    if val_entries and best_metrics is not None:
+        ranker.load_state_dict(best_state)
+    elif val_entries:
+        best_metrics = _evaluate_ranker(ranker, val_entries, device)
+
+    enabled = True
+    if best_metrics and best_metrics["samples"] > 0:
+        # Если ранкер заметно хуже ручного блендинга на отложенной выборке,
+        # оставляем его выключенным: рекомендации продолжат работать на фоллбэке.
+        enabled = best_metrics["auc"] >= best_metrics["heuristic_auc"] - 0.05
+
+    CHECKPOINT_DIR.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "state_dict": ranker.state_dict(),
+        "features": list(RANKER_FEATURES),
+        "enabled": enabled,
+        "val_auc": best_metrics["auc"] if best_metrics else None,
+        "heuristic_val_auc": best_metrics["heuristic_auc"] if best_metrics else None,
+        "val_ndcg10": best_metrics["ndcg10"] if best_metrics else None,
+        "heuristic_val_ndcg10": best_metrics["heuristic_ndcg10"] if best_metrics else None,
+        "val_samples": best_metrics["samples"] if best_metrics else 0,
+        "train_samples": len(train_rows),
+        "epochs": len(history),
+    }
+    torch.save(payload, RANKER_CHECKPOINT)
+    return {"trained": True, **{k: v for k, v in payload.items() if k != "state_dict"}}
+
+
 async def train_and_update_embeddings(db: AsyncSession, epochs: int = 18) -> dict:
     _set_seed(42)
     device = get_compute_device()
@@ -453,7 +668,9 @@ async def train_and_update_embeddings(db: AsyncSession, epochs: int = 18) -> dic
             real_samples.append(
                 {
                     "hist_full": hist_pairs,
+                    "hist_ratings": hist_rs,
                     "target": movie_map[target_r.movie_id],
+                    "target_rating": target_r,
                     "label": _soft_label(t_sig),
                 }
             )
@@ -619,6 +836,17 @@ async def train_and_update_embeddings(db: AsyncSession, epochs: int = 18) -> dic
             for idx, m in enumerate(chunk):
                 m.item_embedding = embs[idx].tolist()
 
+    # Ранкер учится уже на готовых эмбеддингах и векторах пользователей.
+    # Ошибка ранкера не должна ломать основное переобучение: без него
+    # рекомендации продолжат работать на ручном блендинге.
+    try:
+        ranker_metrics = _train_ranker(
+            model, movie_feats, real_samples, synth_samples, val_groups, device
+        )
+    except Exception as exc:  # pragma: no cover - защита от сбоя ранкера
+        logger.exception("Не удалось обучить ранкер")
+        ranker_metrics = {"trained": False, "reason": str(exc)}
+
     await db.commit()
     return {
         "trained": True,
@@ -632,6 +860,7 @@ async def train_and_update_embeddings(db: AsyncSession, epochs: int = 18) -> dic
         "real_ratings_used": len(all_ratings),
         "train_samples": len(real_samples),
         "synthetic_samples": len(synth_samples),
+        "ranker": ranker_metrics,
         "device": get_device_label(),
         "history": history,
     }

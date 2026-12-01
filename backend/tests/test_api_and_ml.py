@@ -79,6 +79,131 @@ def test_training_metrics_and_soft_labels():
     assert _ndcg_at_k([1.0, 0.0], [0.9, 0.1]) == 1.0
 
 
+def test_ranker_features_are_bounded():
+    from app.models import Movie
+    from ml.features import PersonWeights
+    from ml.ranker import NUM_RANKER_FEATURES, build_ranker_features
+
+    movie = Movie(
+        id=1002,
+        title_ru="Выброс",
+        title_orig="Outlier",
+        release_year=1850,
+        runtime_minutes=600,
+        kp_rating=10.0,
+        imdb_rating=10.0,
+        kp_votes=10_000_000,
+        imdb_votes=10_000_000,
+        overview="",
+        genres=["Драма", "Комедия", "Ужасы"],
+        countries=[],
+        directors=["Режиссер"],
+        cinematographers=["Оператор"],
+        cast_members=["Актер 1", "Актер 2", "Актер 3"],
+        keywords=[],
+        criteria_profile={c: 1.0 for c in ("script", "acting", "directing")},
+    )
+    weights = PersonWeights(
+        directors={"режиссер": 99.0},
+        cinematographers={"оператор": 99.0},
+        actors={"актер 1": 99.0, "актер 2": 99.0, "актер 3": 99.0},
+        genres={"Драма": 99.0, "Комедия": 99.0, "Ужасы": 99.0},
+        criteria={"script": 99.0, "acting": 99.0, "directing": 99.0},
+    )
+
+    features = build_ranker_features(movie, neural_score=5.0, weights=weights)
+    assert len(features) == NUM_RANKER_FEATURES
+    assert all(0.0 <= value <= 1.0 for value in features)
+
+
+def test_ranker_net_forward_shape():
+    from ml.ranker import NUM_RANKER_FEATURES, RankerNet
+
+    model = RankerNet()
+    logits = model(torch.rand(3, NUM_RANKER_FEATURES))
+    assert logits.shape == (3,)
+
+
+def _ranker_test_movie():
+    from app.models import Movie
+
+    return Movie(
+        id=1003,
+        title_ru="Ранкер",
+        title_orig="Ranker",
+        release_year=2010,
+        runtime_minutes=120,
+        kp_rating=8.0,
+        imdb_rating=7.5,
+        kp_votes=1000,
+        imdb_votes=2000,
+        overview="",
+        genres=["Драма"],
+        countries=[],
+        directors=[],
+        cinematographers=[],
+        cast_members=[],
+        keywords=[],
+        criteria_profile={},
+    )
+
+
+def test_ranker_absent_falls_back_to_heuristic(monkeypatch):
+    from ml import ranker
+    from ml.features import PersonWeights, heuristic_taste_score
+    from ml.recommender import _score_movie_for_user
+
+    monkeypatch.setattr(
+        ranker, "RANKER_CHECKPOINT", ranker.CHECKPOINT_DIR / "missing_ranker.pt"
+    )
+    ranker.clear_ranker_cache()
+    try:
+        movie = _ranker_test_movie()
+        weights = PersonWeights()
+        score = _score_movie_for_user(movie, None, None, weights)
+        expected = heuristic_taste_score(movie, 0.5, weights)
+        assert abs(score[0] - round(expected, 4)) < 1e-6
+    finally:
+        ranker.clear_ranker_cache()
+
+
+def test_ranker_checkpoint_roundtrip(monkeypatch, tmp_path):
+    from ml import ranker
+    from ml.features import PersonWeights
+
+    ranker.clear_ranker_cache()
+    path = tmp_path / "ranker.pt"
+    model = ranker.RankerNet()
+
+    def _save(enabled: bool) -> None:
+        torch.save(
+            {
+                "state_dict": model.state_dict(),
+                "features": list(ranker.RANKER_FEATURES),
+                "enabled": enabled,
+            },
+            path,
+        )
+        ranker.clear_ranker_cache()
+
+    monkeypatch.setattr(ranker, "RANKER_CHECKPOINT", path)
+    try:
+        _save(True)
+        score = ranker.predict_taste_score(
+            _ranker_test_movie(), 0.6, PersonWeights()
+        )
+        assert score is not None
+        assert 0.0 <= score <= 1.0
+
+        _save(False)
+        assert (
+            ranker.predict_taste_score(_ranker_test_movie(), 0.6, PersonWeights())
+            is None
+        )
+    finally:
+        ranker.clear_ranker_cache()
+
+
 def test_movie_tensors_entity_types():
     from app.models import Movie
     from ml.train_two_tower import MAX_ENTITIES, movie_to_tensors
@@ -112,6 +237,7 @@ def test_movie_tensors_entity_types():
 def test_favorite_actor_bonus_and_tiebreak():
     from app.models import Movie
     from app.people import person_key
+    from ml.features import PersonWeights
     from ml.models.two_tower import CRITERIA_ORDER
     from ml.recommender import _rank_key, _score_movie_for_user
     from ml.train_two_tower import rating_to_signal
@@ -131,21 +257,24 @@ def test_favorite_actor_bonus_and_tiebreak():
         criteria_profile={},
     )
 
-    base = _score_movie_for_user(movie, None, None, {}, {}, {}, {}, {})
+    empty = PersonWeights()
+    base = _score_movie_for_user(movie, None, None, empty, use_ranker=False)
     fav = _score_movie_for_user(
-        movie, None, None, {}, {}, {}, {}, {}, favorite_actors={"тим роббинс"}
+        movie,
+        None,
+        None,
+        empty,
+        favorite_actors={"тим роббинс"},
+        use_ranker=False,
     )
     # Тот же человек в другом написании — тоже любимый
     fav_canonical = _score_movie_for_user(
         movie,
         None,
         None,
-        {},
-        {},
-        {},
-        {},
-        {},
+        empty,
         favorite_actors={person_key("Роббинс, Тим")},
+        use_ranker=False,
     )
     assert base[5] == 0
     assert fav[5] == 1

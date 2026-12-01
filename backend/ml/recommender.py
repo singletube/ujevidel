@@ -11,8 +11,15 @@ from app.people import display_person_name, person_key
 from app.schemas import CRITERIA_LABELS, MovieOut, RecommendationItemOut, TasteProfileOut, TasteStatItem
 from app.search_utils import extract_stems, normalize_ru
 from ml.device import get_compute_device, get_device_label
+from ml.features import (
+    PersonWeights,
+    compute_person_weights,
+    heuristic_taste_score,
+    rating_to_signal,
+)
 from ml.models.two_tower import ITEM_EMB_DIM, NUM_CRITERIA, MovieTwoTowerNet
-from ml.train_two_tower import CHECKPOINT_PATH, MAX_HISTORY, movie_to_tensors, rating_to_signal
+from ml.ranker import predict_taste_score
+from ml.train_two_tower import CHECKPOINT_PATH, MAX_HISTORY, movie_to_tensors
 from ml.vibe_encoder import VIBE_CONCEPTS, encode_vibe_text
 
 
@@ -29,66 +36,6 @@ def _load_trained_model() -> MovieTwoTowerNet | None:
         return model
     except Exception:
         return None
-
-
-def _compute_person_weights(
-    ratings: list[UserRating],
-    movies_by_id: dict[int, Movie],
-) -> tuple[dict[str, float], dict[str, float], dict[str, float], dict[str, float], dict[str, float]]:
-    """
-    Строит граф предпочтений пользователя по:
-    - режиссерам
-    - операторам
-    - актерам
-    - жанрам
-    - критериям оценки (setting, acting, directing, cinematography, ...)
-    """
-    directors: dict[str, float] = defaultdict(float)
-    cinematographers: dict[str, float] = defaultdict(float)
-    actors: dict[str, float] = defaultdict(float)
-    genres: dict[str, float] = defaultdict(float)
-    criteria_w: dict[str, float] = defaultdict(float)
-
-    for r in ratings:
-        if r.status != "watched":
-            continue
-        m = movies_by_id.get(r.movie_id)
-        if not m:
-            continue
-
-        sig, _ = rating_to_signal(r)
-        if abs(sig) < 0.05:
-            sig = 0.2 if r.quick_verdict == "like" else (-0.2 if r.quick_verdict == "dislike" else 0.0)
-
-        liked_c = set(r.liked_criteria or [])
-        disliked_c = set(r.disliked_criteria or [])
-
-        # Если пользователь отметил конкретный критерий — усиливаем соответствующие персоны!
-        dir_boost = 1.8 if ({"directing", "atmosphere", "pacing"} & liked_c) else (-1.0 if "directing" in disliked_c else 1.0)
-        cin_boost = 2.0 if ({"cinematography", "visual_style"} & liked_c) else (-1.0 if ({"cinematography", "visual_style"} & disliked_c) else 1.0)
-        act_boost = 1.7 if ({"acting", "characters", "antagonist", "chemistry"} & liked_c) else (-1.0 if "acting" in disliked_c else 1.0)
-
-        for d in m.directors or []:
-            directors[person_key(d)] += sig * dir_boost
-        for c in m.cinematographers or []:
-            cinematographers[person_key(c)] += sig * cin_boost
-        for a in (m.cast_members or [])[:3]:
-            actors[person_key(a)] += sig * act_boost
-        for g in m.genres or []:
-            genres[g] += sig
-
-        for c in liked_c:
-            if c.startswith("actor:"):
-                actors[person_key(c[6:])] += 1.5
-            else:
-                criteria_w[c] += max(0.5, sig + 0.5)
-        for c in disliked_c:
-            if c.startswith("actor:"):
-                actors[person_key(c[6:])] -= 1.5
-            else:
-                criteria_w[c] -= 0.8
-
-    return directors, cinematographers, actors, genres, criteria_w
 
 
 def _model_temperature() -> float:
@@ -403,15 +350,12 @@ def _score_movie_for_user(
     movie: Movie,
     user_vec: np.ndarray | None,
     vibe_query_vec: np.ndarray | None,
-    directors_w: dict[str, float],
-    cinematographers_w: dict[str, float],
-    actors_w: dict[str, float],
-    genres_w: dict[str, float],
-    criteria_w: dict[str, float],
+    weights: PersonWeights,
     query_stems: list[str] | None = None,
     active_concepts: list[int] | None = None,
     favorite_actors: set[str] | None = None,
     neural_temperature: float = 3.5,
+    use_ranker: bool = True,
 ) -> tuple[float, float, float, list[str], bool, int]:
     """
     Возвращает (итоговый_скор, vibe_similarity, neural_score, список_причин, vibe_matched, favorite_actor_hits).
@@ -430,9 +374,8 @@ def _score_movie_for_user(
     for actor in reversed(favorite_names):
         reasons.insert(0, f"Любимый актёр: {actor}")
 
-    # 1. Качественный базис (КП + IMDb)
+    # 1. Качественный базис (КП + IMDb) — нужен для причин и фоллбэка.
     ext_scores = [s for s in (movie.kp_rating, movie.imdb_rating) if s is not None]
-    quality = (sum(ext_scores) / len(ext_scores) / 10.0) if ext_scores else 0.7
 
     # 2. Нейросетевой скор (Two-Tower)
     neural_score = 0.5
@@ -472,59 +415,39 @@ def _score_movie_for_user(
     if neural_score >= 0.68 and (vibe_query_vec is None or vibe_matched):
         reasons.append("Высокое совпадение с вашей нейросетью вкуса")
 
-    # 4. Граф персон и критериев
-    person_bonus = 0.0
+    # 4. Причины по графу персон и критериев. Сам скор считает ранкер
+    # (или ручной блендинг, если ранкер ещё не обучен).
     for d in movie.directors or []:
-        if directors_w.get(person_key(d), 0.0) > 0.3:
-            person_bonus += 0.16
+        if weights.directors.get(person_key(d), 0.0) > 0.3:
             reasons.append(f"Режиссер {d}")
     for c in movie.cinematographers or []:
-        if cinematographers_w.get(person_key(c), 0.0) > 0.3:
-            person_bonus += 0.14
+        if weights.cinematographers.get(person_key(c), 0.0) > 0.3:
             reasons.append(f"Оператор {c}")
     for a in (movie.cast_members or [])[:3]:
-        aw = actors_w.get(person_key(a), 0.0)
-        if aw > 0.25:
-            person_bonus += 0.14
+        if weights.actors.get(person_key(a), 0.0) > 0.25:
             reasons.append(f"В главной роли: {a}")
             break
-        elif aw < -0.4:
-            person_bonus -= 0.18
 
-    genre_bonus = 0.0
-    for g in movie.genres or []:
-        gw = genres_w.get(g, 0.0)
-        if gw > 0.3:
-            genre_bonus += 0.04
-        elif gw < -0.5:
-            genre_bonus -= 0.08
-
-    # Критериальный бонус
-    crit_bonus = 0.0
     cp = movie.criteria_profile or {}
-    for c_key, c_val in criteria_w.items():
+    for c_key, c_val in weights.criteria.items():
         if c_val > 0.4 and cp.get(c_key, 0.5) >= 0.8:
-            crit_bonus += 0.05
             label = CRITERIA_LABELS.get(c_key, c_key)
             reasons.append(f"Сильный аспект: {label}")
 
+    # 5. Финальный вкусовой скор: обучаемый ранкер, а при его отсутствии —
+    # прежний ручной блендинг. Любимые актёры остаются явным бонусом.
+    taste_score = (
+        predict_taste_score(movie, neural_score, weights) if use_ranker else None
+    )
+    if taste_score is None:
+        taste_score = heuristic_taste_score(movie, neural_score, weights)
+
+    final_score = taste_score + favorite_bonus
     if vibe_query_vec is not None:
-        final_score = (
-            0.58 * vibe_sim
-            + 0.22 * neural_score
-            + 0.12 * quality
-            + min(0.18, person_bonus + genre_bonus + crit_bonus)
-            + favorite_bonus
-        )
+        # Вайб — не замена вкусу, а множитель релевантности.
+        final_score *= 0.55 + 0.45 * vibe_sim
         if not vibe_matched:
             final_score *= 0.08
-    else:
-        final_score = (
-            0.42 * neural_score
-            + 0.28 * quality
-            + min(0.35, person_bonus + genre_bonus + crit_bonus)
-            + favorite_bonus
-        )
 
     # Не показываем совпадение больше 100%, даже если сумма бонусов это позволяет.
     final_score = max(0.0, min(1.0, final_score))
@@ -573,9 +496,7 @@ async def recommend_for_user(
 
     user_vec = _predict_user_vector(user_ratings, movies_by_id, user_id)
     neural_temperature = _model_temperature()
-    directors_w, cinematographers_w, actors_w, genres_w, criteria_w = _compute_person_weights(
-        user_ratings, movies_by_id
-    )
+    weights = compute_person_weights(user_ratings, movies_by_id)
     favorite_by_user = await _load_favorite_actor_keys(db, [user_id])
     favorite_actors = favorite_by_user.get(user_id, set())
 
@@ -626,11 +547,7 @@ async def recommend_for_user(
             movie=m,
             user_vec=user_vec,
             vibe_query_vec=vibe_vec,
-            directors_w=directors_w,
-            cinematographers_w=cinematographers_w,
-            actors_w=actors_w,
-            genres_w=genres_w,
-            criteria_w=criteria_w,
+            weights=weights,
             query_stems=query_stems,
             active_concepts=active_concepts,
             favorite_actors=favorite_actors,
@@ -698,7 +615,7 @@ async def recommend_for_team(
         u_r = ratings_by_user[uid]
         user_profiles[uid] = (
             _predict_user_vector(u_r, movies_by_id, uid),
-            *_compute_person_weights(u_r, movies_by_id),
+            compute_person_weights(u_r, movies_by_id),
             favorite_by_user.get(uid, set()),
         )
 
@@ -741,16 +658,12 @@ async def recommend_for_team(
         merged_reasons: list[str] = []
         total_favorite_hits = 0
         for uid in user_ids:
-            u_vec, d_w, c_w, a_w, g_w, cr_w, fav_set = user_profiles[uid]
+            u_vec, weights, fav_set = user_profiles[uid]
             sc, _, _, rs, _, fav_hits = _score_movie_for_user(
                 movie=m,
                 user_vec=u_vec,
                 vibe_query_vec=vibe_vec,
-                directors_w=d_w,
-                cinematographers_w=c_w,
-                actors_w=a_w,
-                genres_w=g_w,
-                criteria_w=cr_w,
+                weights=weights,
                 favorite_actors=fav_set,
                 neural_temperature=neural_temperature,
             )
@@ -798,7 +711,7 @@ async def build_taste_profile(db: AsyncSession, user_id: int) -> TasteProfileOut
     numeric_scores = [r.score for r in watched if r.score is not None]
     avg_score = round(sum(numeric_scores) / len(numeric_scores), 2) if numeric_scores else None
 
-    d_w, c_w, a_w, g_w, cr_w = _compute_person_weights(user_ratings, movies_by_id)
+    weights = compute_person_weights(user_ratings, movies_by_id)
 
     # Веса персон хранятся по каноническим ключам — для профиля вкуса
     # подставляем самое читаемое встреченное написание.
@@ -843,11 +756,11 @@ async def build_taste_profile(db: AsyncSession, user_id: int) -> TasteProfileOut
         total_watched=len(watched),
         total_watchlist=len(watchlist),
         avg_score=avg_score,
-        top_criteria=_top_items(cr_w, CRITERIA_LABELS),
-        top_directors=_top_items(d_w, display_map=display_by_key),
-        top_cinematographers=_top_items(c_w, display_map=display_by_key),
-        top_actors=_top_items(a_w, display_map=display_by_key),
-        top_genres=_top_items(g_w),
+        top_criteria=_top_items(weights.criteria, CRITERIA_LABELS),
+        top_directors=_top_items(weights.directors, display_map=display_by_key),
+        top_cinematographers=_top_items(weights.cinematographers, display_map=display_by_key),
+        top_actors=_top_items(weights.actors, display_map=display_by_key),
+        top_genres=_top_items(weights.genres),
         neural_model_ready=CHECKPOINT_PATH.exists(),
         device=get_device_label(),
     )

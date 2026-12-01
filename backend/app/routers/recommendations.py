@@ -11,6 +11,7 @@ from ml.recommender import (
     clear_user_vector_cache,
     recommend_for_user,
 )
+from ml.ranker import clear_ranker_cache
 from ml.train_two_tower import train_and_update_embeddings
 
 router = APIRouter(prefix="/api/recommendations", tags=["recommendations"])
@@ -57,6 +58,7 @@ async def retrain_neural_model(
     metrics = await train_and_update_embeddings(db=db, epochs=12)
     _load_trained_model.cache_clear()
     clear_user_vector_cache()
+    clear_ranker_cache()
     return {
         "status": "ok",
         "triggered_by": current_user.username,
