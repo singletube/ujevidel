@@ -16,9 +16,14 @@ from ml.features import (
     compute_person_weights,
     heuristic_taste_score,
     preference_pair,
+    preference_signal,
 )
 from ml.models.two_tower import ITEM_EMB_DIM, NUM_CRITERIA, MovieTwoTowerNet
-from ml.ranker import predict_taste_score
+from ml.personal import PersonalRanker, train_personal_ranker
+from ml.ranker import (
+    build_ranker_features,
+    predict_taste_score_from_features,
+)
 from ml.train_two_tower import CHECKPOINT_PATH, MAX_HISTORY, movie_to_tensors
 from ml.vibe_encoder import VIBE_CONCEPTS, encode_vibe_query, hf_vibe_active
 
@@ -91,6 +96,10 @@ ANN_MAX_CANDIDATES = 2400
 _USER_VEC_CACHE: dict[int, tuple[tuple, np.ndarray]] = {}
 _USER_VEC_CACHE_MAX = 1024
 
+# Персональные ранкеры: user_id -> (подпись истории, модель или None, вес).
+_PERSONAL_CACHE: dict[int, tuple[tuple, PersonalRanker | None, float]] = {}
+_PERSONAL_CACHE_MAX = 1024
+
 
 def _checkpoint_token() -> int:
     try:
@@ -101,6 +110,7 @@ def _checkpoint_token() -> int:
 
 def clear_user_vector_cache() -> None:
     _USER_VEC_CACHE.clear()
+    _PERSONAL_CACHE.clear()
 
 
 def _ratings_signature(ratings: list[UserRating]) -> tuple:
@@ -372,6 +382,68 @@ def _vibe_match_threshold(
     return max(0.25, float(np.percentile(sims, 60)))
 
 
+def _neural_score_for_movie(
+    user_vec: np.ndarray | None,
+    movie: Movie,
+    neural_temperature: float,
+) -> float:
+    """Скор Two-Tower для одного фильма (0.5, если вектора ещё нет)."""
+    if user_vec is None or movie.item_embedding is None:
+        return 0.5
+    item_vec = np.asarray(movie.item_embedding, dtype=np.float32)
+    cos_sim = float(np.dot(user_vec, item_vec))
+    temperature = max(0.5, min(20.0, float(neural_temperature)))
+    return float(1.0 / (1.0 + np.exp(-temperature * cos_sim)))
+
+
+def _personal_model_for_user(
+    user_id: int,
+    ratings: list[UserRating],
+    movies_by_id: dict[int, Movie],
+    user_vec: np.ndarray | None,
+    weights: PersonWeights,
+    neural_temperature: float,
+) -> tuple[PersonalRanker | None, float]:
+    """Обучает (или достаёт из кэша) персональный ранкер пользователя."""
+    signature = _ratings_signature(ratings)
+    cached = _PERSONAL_CACHE.get(user_id)
+    if cached is not None and cached[0] == signature:
+        return cached[1], cached[2]
+
+    features: list[list[float]] = []
+    labels: list[float] = []
+    baseline_scores: list[float] = []
+    for rating in ratings:
+        if rating.status not in ("watched", "watchlist"):
+            continue
+        movie = movies_by_id.get(rating.movie_id)
+        if movie is None:
+            continue
+        signal = preference_signal(rating)
+        if abs(signal) < 0.05:
+            continue
+        neural = _neural_score_for_movie(user_vec, movie, neural_temperature)
+        values = build_ranker_features(movie, neural, weights)
+        baseline = predict_taste_score_from_features(values)
+        if baseline is None:
+            baseline = heuristic_taste_score(movie, neural, weights)
+        features.append(values)
+        labels.append(1.0 if signal > 0 else 0.0)
+        baseline_scores.append(baseline)
+
+    model = train_personal_ranker(
+        features,
+        labels,
+        baseline_scores=baseline_scores,
+    )
+    weight = model.weight if model is not None and model.enabled else 0.0
+
+    if len(_PERSONAL_CACHE) >= _PERSONAL_CACHE_MAX:
+        _PERSONAL_CACHE.pop(next(iter(_PERSONAL_CACHE)))
+    _PERSONAL_CACHE[user_id] = (signature, model, weight)
+    return model, weight
+
+
 def _score_movie_for_user(
     movie: Movie,
     user_vec: np.ndarray | None,
@@ -382,6 +454,8 @@ def _score_movie_for_user(
     favorite_actors: set[str] | None = None,
     neural_temperature: float = 3.5,
     vibe_threshold: float = 0.25,
+    personal_model: PersonalRanker | None = None,
+    personal_weight: float = 0.0,
     use_ranker: bool = True,
 ) -> tuple[float, float, float, list[str], bool, int]:
     """
@@ -405,13 +479,7 @@ def _score_movie_for_user(
     ext_scores = [s for s in (movie.kp_rating, movie.imdb_rating) if s is not None]
 
     # 2. Нейросетевой скор (Two-Tower)
-    neural_score = 0.5
-    if user_vec is not None and movie.item_embedding is not None:
-        item_vec = np.asarray(movie.item_embedding, dtype=np.float32)
-        cos_sim = float(np.dot(user_vec, item_vec))
-        # Температура из обученной модели, а не жёстко зашитое 3.5.
-        temperature = max(0.5, min(20.0, float(neural_temperature)))
-        neural_score = float(1.0 / (1.0 + np.exp(-temperature * cos_sim)))
+    neural_score = _neural_score_for_movie(user_vec, movie, neural_temperature)
 
     # 3. Вайб-сходство + проверка прямого попадания по концептам и стеммам
     vibe_sim = 0.0
@@ -463,11 +531,23 @@ def _score_movie_for_user(
 
     # 5. Финальный вкусовой скор: обучаемый ранкер, а при его отсутствии —
     # прежний ручной блендинг. Любимые актёры остаются явным бонусом.
+    values = build_ranker_features(movie, neural_score, weights)
     taste_score = (
-        predict_taste_score(movie, neural_score, weights) if use_ranker else None
+        predict_taste_score_from_features(values) if use_ranker else None
     )
     if taste_score is None:
         taste_score = heuristic_taste_score(movie, neural_score, weights)
+
+    # 6. Персональный ранкер пользователя. Чем больше у него пар
+    # «понравилось/не понравилось», тем сильнее его голос против общего.
+    if personal_model is not None and personal_weight > 0.0:
+        personal_score = personal_model.score(values)
+        taste_score = (
+            (1.0 - personal_weight) * taste_score
+            + personal_weight * personal_score
+        )
+        if personal_score >= 0.65:
+            reasons.append("Совпадает с вашим личным вкусом")
 
     final_score = taste_score + favorite_bonus
     if vibe_query_vec is not None:
@@ -524,6 +604,14 @@ async def recommend_for_user(
     user_vec = _predict_user_vector(user_ratings, movies_by_id, user_id)
     neural_temperature = _model_temperature()
     weights = compute_person_weights(user_ratings, movies_by_id)
+    personal_model, personal_weight = _personal_model_for_user(
+        user_id,
+        user_ratings,
+        movies_by_id,
+        user_vec,
+        weights,
+        neural_temperature,
+    )
     favorite_by_user = await _load_favorite_actor_keys(db, [user_id])
     favorite_actors = favorite_by_user.get(user_id, set())
 
@@ -584,6 +672,8 @@ async def recommend_for_user(
             favorite_actors=favorite_actors,
             neural_temperature=neural_temperature,
             vibe_threshold=vibe_threshold,
+            personal_model=personal_model,
+            personal_weight=personal_weight,
         )
         rec = RecommendationItemOut(
             movie=MovieOut.model_validate(m),
@@ -645,10 +735,22 @@ async def recommend_for_team(
     user_profiles = {}
     for uid in user_ids:
         u_r = ratings_by_user[uid]
+        u_vec = _predict_user_vector(u_r, movies_by_id, uid)
+        u_weights = compute_person_weights(u_r, movies_by_id)
+        personal_model, personal_weight = _personal_model_for_user(
+            uid,
+            u_r,
+            movies_by_id,
+            u_vec,
+            u_weights,
+            neural_temperature,
+        )
         user_profiles[uid] = (
-            _predict_user_vector(u_r, movies_by_id, uid),
-            compute_person_weights(u_r, movies_by_id),
+            u_vec,
+            u_weights,
             favorite_by_user.get(uid, set()),
+            personal_model,
+            personal_weight,
         )
 
     vibe_vec = (
@@ -691,7 +793,7 @@ async def recommend_for_team(
         merged_reasons: list[str] = []
         total_favorite_hits = 0
         for uid in user_ids:
-            u_vec, weights, fav_set = user_profiles[uid]
+            u_vec, weights, fav_set, personal_model, personal_weight = user_profiles[uid]
             sc, _, _, rs, _, fav_hits = _score_movie_for_user(
                 movie=m,
                 user_vec=u_vec,
@@ -700,6 +802,8 @@ async def recommend_for_team(
                 favorite_actors=fav_set,
                 neural_temperature=neural_temperature,
                 vibe_threshold=vibe_threshold,
+                personal_model=personal_model,
+                personal_weight=personal_weight,
             )
             per_user_scores.append(sc)
             total_favorite_hits += fav_hits

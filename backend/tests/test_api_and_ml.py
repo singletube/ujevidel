@@ -879,3 +879,134 @@ def test_movielens_pretrain_uses_time_based_validation_split():
     assert [movie.id for movie, _ in targets] == [6]
     # История валидации не содержит отложенный фильм
     assert 6 not in [movie.id for movie, _, _ in history_pairs]
+
+
+def test_personal_ranker_learns_user_specific_preference():
+    from ml.personal import train_personal_ranker
+
+    liked = [0.9, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.0, 0.0, 0.0, 0.0]
+    disliked = [0.1, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.0, 0.0, 0.0, 0.0]
+    features = [liked] * 4 + [disliked] * 3
+    labels = [1.0] * 4 + [0.0] * 3
+
+    model = train_personal_ranker(features, labels)
+    assert model is not None
+    assert model.n_pairs == 12
+    assert model.n_positives == 4
+    assert model.n_negatives == 3
+    assert model.score(liked) > model.score(disliked)
+    assert 0.0 < model.confidence <= 0.8
+
+
+def test_personal_ranker_falls_back_without_negatives():
+    from ml.personal import train_personal_ranker
+
+    features = [[0.9] * 12 for _ in range(6)]
+    assert train_personal_ranker(features, [1.0] * 6) is None
+
+
+def test_personal_ranker_enables_when_it_beats_baseline():
+    from ml.personal import train_personal_ranker
+
+    liked = [0.5] * 12
+    liked[5] = 1.0  # director_hit
+    disliked = [0.5] * 12
+    disliked[5] = 0.0
+    features = [liked] * 4 + [disliked] * 3
+    labels = [1.0] * 4 + [0.0] * 3
+    baseline = [0.5] * 7  # общий скор не разделяет фильмы
+
+    model = train_personal_ranker(
+        features, labels, baseline_scores=baseline
+    )
+    assert model is not None
+    assert model.enabled
+    assert model.weight > 0.0
+    assert model.loo_auc is not None and model.loo_auc > 0.9
+    assert model.baseline_auc == 0.5
+
+
+def test_personal_ranker_disabled_when_baseline_is_already_good():
+    from ml.personal import train_personal_ranker
+
+    liked = [0.5] * 12
+    liked[5] = 1.0
+    disliked = [0.5] * 12
+    disliked[5] = 0.0
+    features = [liked] * 4 + [disliked] * 3
+    labels = [1.0] * 4 + [0.0] * 3
+    baseline = list(labels)  # общий скор уже идеально ранжирует
+
+    model = train_personal_ranker(
+        features, labels, baseline_scores=baseline
+    )
+    assert model is not None
+    assert not model.enabled
+    assert model.weight == 0.0
+    assert model.baseline_auc == 1.0
+
+
+def test_personal_model_is_cached_and_retrained_on_edit():
+    from datetime import datetime, timezone
+
+    from app.models import Movie, UserRating
+    from ml import recommender
+    from ml.features import compute_person_weights
+
+    recommender.clear_user_vector_cache()
+
+    def _movie(movie_id: int, genre: str) -> Movie:
+        return Movie(
+            id=movie_id,
+            title_ru=f"Фильм {movie_id}",
+            title_orig=f"Movie {movie_id}",
+            release_year=2000,
+            overview="",
+            genres=[genre],
+            countries=[],
+            directors=[],
+            cinematographers=[],
+            cast_members=[],
+            keywords=[],
+            criteria_profile={},
+        )
+
+    movies = {i: _movie(i, "Драма" if i <= 4 else "Ужасы") for i in range(1, 7)}
+    now = datetime.now(timezone.utc)
+    ratings = [
+        UserRating(
+            id=i,
+            user_id=99,
+            movie_id=i,
+            status="watched",
+            score=9.0 if i <= 4 else 2.0,
+            quick_verdict="like" if i <= 4 else "dislike",
+            liked_criteria=[],
+            disliked_criteria=[],
+            updated_at=now,
+        )
+        for i in range(1, 7)
+    ]
+
+    weights = compute_person_weights(ratings, movies)
+    first, first_weight = recommender._personal_model_for_user(
+        99, ratings, movies, None, weights, 3.5
+    )
+    assert first is not None
+    # На таких простых данных общий скор уже хорошо разделяет жанры,
+    # поэтому персональная модель может быть отключена гейтом. Кэш от этого
+    # не зависит: модель всё равно обучается и переиспользуется.
+    assert 0.0 <= first_weight <= 0.8
+
+    second, _ = recommender._personal_model_for_user(
+        99, ratings, movies, None, weights, 3.5
+    )
+    assert second is first  # повторный запрос берёт модель из кэша
+
+    # Любая правка оценки меняет подпись и переобучает персональную модель.
+    ratings[0].score = 1.0
+    ratings[0].quick_verdict = "dislike"
+    third, _ = recommender._personal_model_for_user(
+        99, ratings, movies, None, weights, 3.5
+    )
+    assert third is not first

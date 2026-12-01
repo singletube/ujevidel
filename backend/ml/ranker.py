@@ -156,21 +156,26 @@ def ranker_available() -> bool:
     return _load_ranker() is not None
 
 
-def predict_taste_score(
-    movie: Movie,
-    neural_score: float,
-    weights: PersonWeights,
-) -> float | None:
-    """Возвращает вероятность «зайдёт» [0, 1] или None, если ранкера нет."""
+def predict_taste_score_from_features(values: list[float]) -> float | None:
+    """Вероятность «зайдёт» по уже собранным признакам ранкера."""
     loaded = _load_ranker()
     if loaded is None:
         return None
 
     model, features = loaded
-    values = build_ranker_features(movie, neural_score, weights)
     by_name = dict(zip(RANKER_FEATURES, values))
     row = [by_name.get(name, 0.0) for name in features]
     device = next(model.parameters()).device
     with torch.no_grad():
         logits = model(torch.tensor([row], dtype=torch.float32, device=device))
     return float(torch.sigmoid(logits).item())
+
+
+def predict_taste_score(
+    movie: Movie,
+    neural_score: float,
+    weights: PersonWeights,
+) -> float | None:
+    """Возвращает вероятность «зайдёт» [0, 1] или None, если ранкера нет."""
+    values = build_ranker_features(movie, neural_score, weights)
+    return predict_taste_score_from_features(values)
