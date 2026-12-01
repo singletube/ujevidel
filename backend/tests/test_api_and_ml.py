@@ -758,3 +758,124 @@ async def test_large_db_fuzzy_search_and_new_year_vibe():
             )
             for t in ny_titles
         ), f"В топ-5 не найдены новогодние фильмы: {ny_titles}"
+
+
+def test_movielens_title_key_and_signal():
+    from ml.movielens import movielens_signal, title_key
+
+    assert title_key("Matrix, The (1999)") == ("matrix", 1999)
+    assert title_key("Toy Story (1995)") == ("toy story", 1995)
+    assert title_key("Star Wars: Episode IV - A New Hope (1977)") == (
+        "star wars episode iv new hope",
+        1977,
+    )
+    assert title_key("Amelie", 2001) == ("amelie", 2001)
+
+    assert movielens_signal(5.0) == 1.0
+    assert movielens_signal(3.0) == 0.0
+    assert movielens_signal(0.5) == -1.0
+
+
+def test_movielens_pretrain_samples_skip_neutral_and_target_in_history():
+    from app.models import Movie
+    from ml.movielens import (
+        MovieLensDataset,
+        build_pretrain_samples,
+        title_key,
+    )
+
+    def _movie(movie_id: int, title: str, year: int) -> Movie:
+        return Movie(
+            id=movie_id,
+            title_ru=title,
+            title_orig=title,
+            release_year=year,
+            overview="",
+            genres=[],
+            countries=[],
+            directors=[],
+            cinematographers=[],
+            cast_members=[],
+            keywords=[],
+            criteria_profile={},
+        )
+
+    movies = [
+        _movie(1, "Alpha", 2000),
+        _movie(2, "Beta", 2001),
+        _movie(3, "Gamma", 2002),
+    ]
+    dataset = MovieLensDataset(
+        key_by_movie_id={
+            10: title_key("Alpha (2000)"),
+            11: title_key("Beta (2001)"),
+            12: title_key("Gamma (2002)"),
+        },
+        ratings=[
+            (1, 10, 5.0, 1),
+            (1, 11, 1.0, 2),
+            (1, 12, 3.0, 3),
+        ],
+    )
+
+    samples, val_groups, stats = build_pretrain_samples(movies, dataset, max_history=4)
+    assert val_groups == {}  # у пользователя всего 3 оценки — валидация не отделяется
+    assert stats["matched_movies"] == 3
+    assert stats["matched_ratings"] == 3
+    assert stats["samples"] == 2  # нейтральная оценка 3.0 не становится целью
+    assert stats["positives"] == 1
+    assert stats["negatives"] == 1
+
+    labels = sorted(sample["label"] for sample in samples)
+    assert labels == [0.0, 1.0]
+    for sample in samples:
+        history_ids = [movie.id for movie, _, _ in sample["hist"]]
+        assert sample["target"].id not in history_ids
+        assert len(sample["hist"]) == 2
+
+
+def test_movielens_pretrain_uses_time_based_validation_split():
+    from app.models import Movie
+    from ml.movielens import (
+        MovieLensDataset,
+        build_pretrain_samples,
+        title_key,
+    )
+
+    movies = []
+    key_by_movie_id = {}
+    for idx in range(1, 7):
+        title = f"Film {idx}"
+        movies.append(
+            Movie(
+                id=idx,
+                title_ru=title,
+                title_orig=title,
+                release_year=2000 + idx,
+                overview="",
+                genres=[],
+                countries=[],
+                directors=[],
+                cinematographers=[],
+                cast_members=[],
+                keywords=[],
+                criteria_profile={},
+            )
+        )
+        key_by_movie_id[idx] = title_key(f"{title} ({2000 + idx})")
+
+    ratings = [
+        (1, idx, 3.0 if idx == 3 else 5.0, idx)
+        for idx in range(1, 7)
+    ]
+    dataset = MovieLensDataset(key_by_movie_id=key_by_movie_id, ratings=ratings)
+
+    samples, val_groups, stats = build_pretrain_samples(movies, dataset, max_history=8)
+    assert stats["val_users"] == 1
+    assert stats["val_targets"] == 1
+    assert len(samples) == 4  # нейтральная оценка (3.0) не становится целью
+
+    history_pairs, targets = val_groups[1]
+    assert [movie.id for movie, _ in targets] == [6]
+    # История валидации не содержит отложенный фильм
+    assert 6 not in [movie.id for movie, _, _ in history_pairs]

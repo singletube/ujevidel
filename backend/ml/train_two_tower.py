@@ -29,6 +29,7 @@ from ml.features import (
     rating_to_signal,
     soft_label as _soft_label,
 )
+from ml.movielens import build_pretrain_samples, load_dataset
 from ml.models.two_tower import (
     CRITERIA_ORDER,
     ITEM_EMB_DIM,
@@ -47,6 +48,7 @@ from ml.vibe_encoder import VIBE_DIM, encode_vibe_text
 
 CHECKPOINT_DIR = Path(__file__).resolve().parent / "checkpoints"
 CHECKPOINT_PATH = CHECKPOINT_DIR / "two_tower.pt"
+PRETRAINED_CHECKPOINT_PATH = CHECKPOINT_DIR / "two_tower_pretrained.pt"
 MAX_ENTITIES = 24
 MAX_HISTORY = 32
 
@@ -606,6 +608,239 @@ def _train_ranker(
     return {"trained": True, **{k: v for k, v in payload.items() if k != "state_dict"}}
 
 
+def _train_epoch(
+    model: MovieTwoTowerNet,
+    samples: list[dict],
+    movie_feats: dict[int, tuple[list[float], list[float], list[int], list[int]]],
+    device: torch.device,
+    optimizer: torch.optim.Optimizer,
+    criterion: nn.Module,
+    *,
+    batch_size: int = 32,
+    max_history: int = MAX_HISTORY,
+) -> float:
+    """Один проход по эпизодам (история + цель). Общий для претрейна и файнтюна."""
+    random.shuffle(samples)
+    model.train()
+    total_loss = 0.0
+    steps = 0
+
+    for start in range(0, len(samples), batch_size):
+        batch = samples[start : start + batch_size]
+        if not batch:
+            continue
+
+        t_vibes, t_nums, t_ents, t_types, labels = [], [], [], [], []
+        h_vibes, h_nums, h_ents, h_types, h_sigs, h_crits, h_masks = [], [], [], [], [], [], []
+
+        for item in batch:
+            tv, tn, te, tt = movie_feats[item["target"].id]
+            t_vibes.append(tv)
+            t_nums.append(tn)
+            t_ents.append(te)
+            t_types.append(tt)
+            labels.append(item["label"])
+
+            hist_list = item.get("hist_full") or item.get("hist") or []
+            hv_row, hn_row, he_row, ht_row, hs_row, hc_row, hm_row = [], [], [], [], [], [], []
+            for hm_movie, sig, crit in hist_list[:max_history]:
+                mv, mn, me, mt = movie_feats[hm_movie.id]
+                hv_row.append(mv)
+                hn_row.append(mn)
+                he_row.append(me)
+                ht_row.append(mt)
+                hs_row.append([sig])
+                hc_row.append(crit)
+                hm_row.append(1.0)
+
+            while len(hv_row) < max_history:
+                hv_row.append([0.0] * VIBE_DIM)
+                hn_row.append([0.0] * NUM_NUMERIC_FEATS)
+                he_row.append([0] * MAX_ENTITIES)
+                ht_row.append([0] * MAX_ENTITIES)
+                hs_row.append([0.0])
+                hc_row.append([0.0] * NUM_CRITERIA)
+                hm_row.append(0.0)
+
+            h_vibes.append(hv_row)
+            h_nums.append(hn_row)
+            h_ents.append(he_row)
+            h_types.append(ht_row)
+            h_sigs.append(hs_row)
+            h_crits.append(hc_row)
+            h_masks.append(hm_row)
+
+        B = len(batch)
+        t_vibe_t = torch.tensor(t_vibes, dtype=torch.float32, device=device)
+        t_num_t = torch.tensor(t_nums, dtype=torch.float32, device=device)
+        t_ent_t = torch.tensor(t_ents, dtype=torch.long, device=device)
+        t_type_t = torch.tensor(t_types, dtype=torch.long, device=device)
+        label_t = torch.tensor(labels, dtype=torch.float32, device=device)
+
+        h_vibe_t = torch.tensor(h_vibes, dtype=torch.float32, device=device).view(B * max_history, -1)
+        h_num_t = torch.tensor(h_nums, dtype=torch.float32, device=device).view(B * max_history, -1)
+        h_ent_t = torch.tensor(h_ents, dtype=torch.long, device=device).view(B * max_history, -1)
+        h_type_t = torch.tensor(h_types, dtype=torch.long, device=device).view(B * max_history, -1)
+
+        h_item_embs = model.encode_movie(h_vibe_t, h_num_t, h_ent_t, h_type_t).view(
+            B, max_history, ITEM_EMB_DIM
+        )
+        h_sig_t = torch.tensor(h_sigs, dtype=torch.float32, device=device)
+        h_crit_t = torch.tensor(h_crits, dtype=torch.float32, device=device)
+        h_mask_t = torch.tensor(h_masks, dtype=torch.float32, device=device)
+
+        logits = model.score_logits(
+            t_vibe_t,
+            t_num_t,
+            t_ent_t,
+            h_item_embs,
+            h_sig_t,
+            h_crit_t,
+            h_mask_t,
+            t_type_t,
+        )
+        loss = criterion(logits, label_t)
+
+        optimizer.zero_grad()
+        loss.backward()
+        torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=5.0)
+        optimizer.step()
+
+        total_loss += float(loss.item())
+        steps += 1
+
+    return total_loss / max(1, steps)
+
+
+async def pretrain_on_movielens(
+    db: AsyncSession,
+    *,
+    epochs: int = 5,
+    max_samples: int = 20000,
+    max_history: int = 16,
+    batch_size: int = 64,
+) -> dict:
+    """
+    Предобучает Two-Tower на реальных оценках MovieLens.
+
+    Фильмы MovieLens не добавляются в базу: они сопоставляются с нашими
+    фильмами по названию и году, а оценки превращаются в эпизоды
+    «история пользователя -> целевой фильм». Результат сохраняется в
+    two_tower_pretrained.pt, откуда его подхватывает обычное обучение.
+    """
+    _set_seed(42)
+    device = get_compute_device()
+
+    movies_res = await db.execute(select(Movie))
+    movies = list(movies_res.scalars().all())
+    if len(movies) < 10:
+        return {
+            "trained": False,
+            "reason": "Недостаточно фильмов в базе",
+            "device": get_device_label(),
+        }
+
+    movie_feats = {m.id: movie_to_tensors(m) for m in movies}
+
+    try:
+        dataset = load_dataset()
+    except Exception as exc:
+        logger.warning("MovieLens недоступен: %s", exc)
+        return {
+            "trained": False,
+            "reason": f"MovieLens недоступен: {exc}",
+            "device": get_device_label(),
+        }
+
+    samples, pretrain_val_groups, dataset_stats = build_pretrain_samples(
+        movies,
+        dataset,
+        max_history=max_history,
+        max_samples=max_samples,
+    )
+    if not samples:
+        return {
+            "trained": False,
+            "reason": "Не удалось сопоставить оценки MovieLens с фильмами базы",
+            "dataset": dataset_stats,
+            "device": get_device_label(),
+        }
+
+    model = MovieTwoTowerNet(emb_dim=ITEM_EMB_DIM).to(device)
+    started_from = "scratch"
+    for path, label in (
+        (PRETRAINED_CHECKPOINT_PATH, "pretrained"),
+        (CHECKPOINT_PATH, "fine_tuned"),
+    ):
+        if not path.exists():
+            continue
+        try:
+            state = torch.load(path, map_location=device, weights_only=True)
+            model.load_state_dict(state)
+            started_from = label
+            break
+        except Exception:
+            continue
+
+    optimizer = torch.optim.AdamW(model.parameters(), lr=2e-3, weight_decay=1e-4)
+    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
+        optimizer, T_max=max(1, epochs)
+    )
+    criterion = nn.BCEWithLogitsLoss()
+
+    history: list[dict] = []
+    best_state = copy.deepcopy(model.state_dict())
+    best_metrics: dict | None = None
+    best_auc = -1.0
+    for epoch in range(epochs):
+        loss = _train_epoch(
+            model,
+            samples,
+            movie_feats,
+            device,
+            optimizer,
+            criterion,
+            batch_size=batch_size,
+            max_history=max_history,
+        )
+        scheduler.step()
+        entry = {"epoch": epoch + 1, "loss": round(loss, 4)}
+        if pretrain_val_groups:
+            metrics = _evaluate(model, pretrain_val_groups, movie_feats, device)
+            entry.update(metrics)
+            if metrics["samples"] > 0 and metrics["auc"] > best_auc:
+                best_auc = metrics["auc"]
+                best_metrics = metrics
+                best_state = copy.deepcopy(model.state_dict())
+        history.append(entry)
+        logger.info(
+            "MovieLens-претрейн, эпоха %s/%s: loss=%.4f auc=%s",
+            epoch + 1,
+            epochs,
+            loss,
+            entry.get("auc"),
+        )
+
+    if best_metrics is not None:
+        model.load_state_dict(best_state)
+
+    CHECKPOINT_DIR.mkdir(parents=True, exist_ok=True)
+    torch.save(model.state_dict(), PRETRAINED_CHECKPOINT_PATH)
+
+    return {
+        "trained": True,
+        "epochs": epochs,
+        "started_from": started_from,
+        "checkpoint": str(PRETRAINED_CHECKPOINT_PATH),
+        "dataset": dataset_stats,
+        "val_auc": best_metrics["auc"] if best_metrics else None,
+        "val_ndcg10": best_metrics["ndcg10"] if best_metrics else None,
+        "val_samples": best_metrics["samples"] if best_metrics else 0,
+        "history": history,
+        "device": get_device_label(),
+    }
+
+
 async def train_and_update_embeddings(db: AsyncSession, epochs: int = 18) -> dict:
     _set_seed(42)
     device = get_compute_device()
@@ -688,121 +923,72 @@ async def train_and_update_embeddings(db: AsyncSession, epochs: int = 18) -> dic
     synth_samples = _build_synthetic_episodes(top_movies, movie_feats, episodes=180)
 
     model = MovieTwoTowerNet(emb_dim=ITEM_EMB_DIM).to(device)
-    if CHECKPOINT_PATH.exists():
+    initialized_from = "scratch"
+    # MovieLens-претрейн — база для файнтюна. Если его нет, продолжаем
+    # с прошлого чекпоинта (прежнее поведение).
+    for path, label in (
+        (PRETRAINED_CHECKPOINT_PATH, "movielens_pretrain"),
+        (CHECKPOINT_PATH, "previous_checkpoint"),
+    ):
+        if not path.exists():
+            continue
         try:
-            state = torch.load(CHECKPOINT_PATH, map_location=device, weights_only=True)
+            state = torch.load(path, map_location=device, weights_only=True)
             model.load_state_dict(state)
+            initialized_from = label
+            break
         except Exception:
-            pass
+            continue
 
-    optimizer = torch.optim.AdamW(model.parameters(), lr=2e-3, weight_decay=1e-4)
-    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(1, epochs))
+    # После претрейна нужен меньший шаг, чтобы не разрушить общие вкусы.
+    learning_rate = 3e-4 if initialized_from == "movielens_pretrain" else 2e-3
+    # Насколько претрейн уже угадывает реальные оценки до файнтюна.
+    zero_shot_metrics = (
+        _evaluate(model, val_groups, movie_feats, device)
+        if val_groups and initialized_from == "movielens_pretrain"
+        else None
+    )
+
+    # Реальные оценки весим сильнее синтетики. После MovieLens-претрейна
+    # синтетика почти не нужна: она лишь размывает сигнал пользователя.
+    if initialized_from == "movielens_pretrain":
+        all_train_items = synth_samples[:40] + real_samples * 5
+        effective_epochs = min(epochs, 10)
+    else:
+        all_train_items = synth_samples + real_samples * 3
+        effective_epochs = epochs
+
+    optimizer = torch.optim.AdamW(
+        model.parameters(), lr=learning_rate, weight_decay=1e-4
+    )
+    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
+        optimizer, T_max=max(1, effective_epochs)
+    )
     criterion = nn.BCEWithLogitsLoss()
 
     model.train()
     last_loss = 0.0
+    # Претрейн — тоже кандидат: если файнтюн не улучшает реальную
+    # валидацию, оставляем исходные веса, а не деградируем.
     best_state = copy.deepcopy(model.state_dict())
-    best_metrics: dict | None = None
-    best_auc = -1.0
+    best_metrics: dict | None = zero_shot_metrics
+    best_auc = zero_shot_metrics["auc"] if zero_shot_metrics else -1.0
     best_epoch = 0
     stale = 0
     patience = 4
     history: list[dict] = []
 
-    # Реальные оценки весим сильнее синтетики.
-    all_train_items = synth_samples + real_samples * 3
-    batch_size = 32
-    for epoch in range(epochs):
-        random.shuffle(all_train_items)
-        total_loss = 0.0
-        steps = 0
-
-        for start in range(0, len(all_train_items), batch_size):
-            batch = all_train_items[start : start + batch_size]
-            if not batch:
-                continue
-
-            t_vibes, t_nums, t_ents, t_types, labels = [], [], [], [], []
-            h_vibes, h_nums, h_ents, h_types, h_sigs, h_crits, h_masks = [], [], [], [], [], [], []
-
-            for item in batch:
-                tv, tn, te, tt = movie_feats[item["target"].id]
-                t_vibes.append(tv)
-                t_nums.append(tn)
-                t_ents.append(te)
-                t_types.append(tt)
-                labels.append(item["label"])
-
-                hist_list = item.get("hist_full") or item.get("hist") or []
-                hv_row, hn_row, he_row, ht_row, hs_row, hc_row, hm_row = [], [], [], [], [], [], []
-                for hm_movie, sig, crit in hist_list[:MAX_HISTORY]:
-                    mv, mn, me, mt = movie_feats[hm_movie.id]
-                    hv_row.append(mv)
-                    hn_row.append(mn)
-                    he_row.append(me)
-                    ht_row.append(mt)
-                    hs_row.append([sig])
-                    hc_row.append(crit)
-                    hm_row.append(1.0)
-
-                while len(hv_row) < MAX_HISTORY:
-                    hv_row.append([0.0] * VIBE_DIM)
-                    hn_row.append([0.0] * NUM_NUMERIC_FEATS)
-                    he_row.append([0] * MAX_ENTITIES)
-                    ht_row.append([0] * MAX_ENTITIES)
-                    hs_row.append([0.0])
-                    hc_row.append([0.0] * NUM_CRITERIA)
-                    hm_row.append(0.0)
-
-                h_vibes.append(hv_row)
-                h_nums.append(hn_row)
-                h_ents.append(he_row)
-                h_types.append(ht_row)
-                h_sigs.append(hs_row)
-                h_crits.append(hc_row)
-                h_masks.append(hm_row)
-
-            B = len(batch)
-            t_vibe_t = torch.tensor(t_vibes, dtype=torch.float32, device=device)
-            t_num_t = torch.tensor(t_nums, dtype=torch.float32, device=device)
-            t_ent_t = torch.tensor(t_ents, dtype=torch.long, device=device)
-            t_type_t = torch.tensor(t_types, dtype=torch.long, device=device)
-            label_t = torch.tensor(labels, dtype=torch.float32, device=device)
-
-            h_vibe_t = torch.tensor(h_vibes, dtype=torch.float32, device=device).view(B * MAX_HISTORY, -1)
-            h_num_t = torch.tensor(h_nums, dtype=torch.float32, device=device).view(B * MAX_HISTORY, -1)
-            h_ent_t = torch.tensor(h_ents, dtype=torch.long, device=device).view(B * MAX_HISTORY, -1)
-            h_type_t = torch.tensor(h_types, dtype=torch.long, device=device).view(B * MAX_HISTORY, -1)
-
-            h_item_embs = model.encode_movie(h_vibe_t, h_num_t, h_ent_t, h_type_t).view(
-                B, MAX_HISTORY, ITEM_EMB_DIM
-            )
-            h_sig_t = torch.tensor(h_sigs, dtype=torch.float32, device=device)
-            h_crit_t = torch.tensor(h_crits, dtype=torch.float32, device=device)
-            h_mask_t = torch.tensor(h_masks, dtype=torch.float32, device=device)
-
-            logits = model.score_logits(
-                t_vibe_t,
-                t_num_t,
-                t_ent_t,
-                h_item_embs,
-                h_sig_t,
-                h_crit_t,
-                h_mask_t,
-                t_type_t,
-            )
-            loss = criterion(logits, label_t)
-
-            optimizer.zero_grad()
-            loss.backward()
-            torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=5.0)
-            optimizer.step()
-
-            total_loss += float(loss.item())
-            steps += 1
-
+    for epoch in range(effective_epochs):
+        last_loss = _train_epoch(
+            model,
+            all_train_items,
+            movie_feats,
+            device,
+            optimizer,
+            criterion,
+            batch_size=32,
+        )
         scheduler.step()
-        last_loss = total_loss / max(1, steps)
 
         if val_groups:
             metrics = _evaluate(model, val_groups, movie_feats, device)
@@ -820,8 +1006,9 @@ async def train_and_update_embeddings(db: AsyncSession, epochs: int = 18) -> dic
         else:
             history.append({"epoch": epoch + 1, "loss": round(last_loss, 4)})
 
-    # Возвращаем лучшую по валидации модель, а не последнюю.
-    if val_groups and best_epoch > 0:
+    # Возвращаем лучшую по валидации модель, а не последнюю. Если ни одна
+    # эпоха не побила zero-shot претрейна, остаются его веса.
+    if val_groups and best_metrics is not None:
         model.load_state_dict(best_state)
 
     # Сохраняем веса и обновляем item_embedding у всех фильмов в PostgreSQL
@@ -865,6 +1052,11 @@ async def train_and_update_embeddings(db: AsyncSession, epochs: int = 18) -> dic
         "watchlist_used": sum(1 for r in all_ratings if r.status == "watchlist"),
         "train_samples": len(real_samples),
         "synthetic_samples": len(synth_samples),
+        "initialized_from": initialized_from,
+        "zero_shot_val_auc": zero_shot_metrics["auc"] if zero_shot_metrics else None,
+        "zero_shot_val_ndcg10": (
+            zero_shot_metrics["ndcg10"] if zero_shot_metrics else None
+        ),
         "ranker": ranker_metrics,
         "device": get_device_label(),
         "history": history,
