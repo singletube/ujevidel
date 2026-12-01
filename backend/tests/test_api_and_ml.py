@@ -1178,3 +1178,99 @@ async def test_team_guest_invite_flow():
             json={"display_name": "Никто"},
         )
         assert missing.status_code == 404
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_subscription_code_activation_flow():
+    from datetime import datetime, timezone
+    from uuid import uuid4
+
+    from app.database import AsyncSessionLocal
+    from app.models import SubscriptionCode
+    from app.subscriptions import SUBSCRIPTION_PLANS, plan_seconds
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        suffix = uuid4().hex[:8]
+        token, _ = await _register(
+            client,
+            f"sub_{suffix}",
+            f"sub_{suffix}@test.local",
+            "Подписчик",
+        )
+        headers = {"Authorization": f"Bearer {token}"}
+
+        status_res = await client.get("/api/subscriptions/status", headers=headers)
+        assert status_res.status_code == 200, status_res.text
+        status_data = status_res.json()
+        assert status_data["active"] is False
+        assert status_data["remaining_seconds"] == 0
+        assert {p["key"] for p in status_data["plans"]} == set(SUBSCRIPTION_PLANS)
+
+        hour_code = f"UJ-TEST-{suffix[:4].upper()}-HOUR"
+        day_code = f"UJ-TEST-{suffix[:4].upper()}-DAY1"
+        async with AsyncSessionLocal() as db:
+            db.add(
+                SubscriptionCode(
+                    code=hour_code,
+                    plan="hour",
+                    duration_seconds=plan_seconds("hour"),
+                    batch=f"test-{suffix}",
+                )
+            )
+            db.add(
+                SubscriptionCode(
+                    code=day_code,
+                    plan="day",
+                    duration_seconds=plan_seconds("day"),
+                    batch=f"test-{suffix}",
+                )
+            )
+            await db.commit()
+
+        # Код можно ввести строчными буквами и без дефисов.
+        raw_input = hour_code.replace("-", "").lower()
+        activated = await client.post(
+            "/api/subscriptions/activate",
+            headers=headers,
+            json={"code": raw_input},
+        )
+        assert activated.status_code == 200, activated.text
+        activated_data = activated.json()
+        assert activated_data["active"] is True
+        assert activated_data["activated_plan"] == "hour"
+        first_until = datetime.fromisoformat(activated_data["subscription_until"])
+        now = datetime.now(timezone.utc)
+        assert 3500 <= (first_until - now).total_seconds() <= 3700
+
+        # Повторная активация того же кода запрещена.
+        reused = await client.post(
+            "/api/subscriptions/activate",
+            headers=headers,
+            json={"code": hour_code},
+        )
+        assert reused.status_code == 409
+
+        # Второй код продлевает подписку от конца текущей, а не от now.
+        extended = await client.post(
+            "/api/subscriptions/activate",
+            headers=headers,
+            json={"code": day_code},
+        )
+        assert extended.status_code == 200, extended.text
+        second_until = datetime.fromisoformat(extended.json()["subscription_until"])
+        assert abs((second_until - first_until).total_seconds() - 86400) < 5
+
+        # Неизвестный код.
+        missing = await client.post(
+            "/api/subscriptions/activate",
+            headers=headers,
+            json={"code": "UJ-NOPE-NOPE-NOPE"},
+        )
+        assert missing.status_code == 404
+
+        # /me отдаёт актуальный статус подписки.
+        me = await client.get("/api/auth/me", headers=headers)
+        assert me.status_code == 200, me.text
+        assert me.json()["subscription_active"] is True
+        assert me.json()["subscription_until"] is not None

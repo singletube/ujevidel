@@ -5,6 +5,8 @@ export interface User {
   display_name: string
   avatar_color: string
   telegram_id?: number | null
+  subscription_until?: string | null
+  subscription_active?: boolean
   created_at: string
 }
 
@@ -12,6 +14,28 @@ export interface AuthResponse {
   access_token: string
   token_type: string
   user: User
+}
+
+export interface SubscriptionPlan {
+  key: string
+  label: string
+  duration_seconds: number
+}
+
+export interface SubscriptionStatus {
+  active: boolean
+  subscription_until?: string | null
+  remaining_seconds: number
+  plans: SubscriptionPlan[]
+}
+
+export interface SubscriptionActivateResponse {
+  message: string
+  activated_plan: string
+  activated_plan_label: string
+  subscription_until: string
+  remaining_seconds: number
+  active: boolean
 }
 
 export interface Movie {

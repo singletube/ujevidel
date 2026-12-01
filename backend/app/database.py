@@ -39,6 +39,14 @@ async def init_db() -> None:
         await conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
         await conn.execute(text("CREATE EXTENSION IF NOT EXISTS pg_trgm"))
         await conn.run_sync(Base.metadata.create_all)
+        # create_all не добавляет колонки в уже существующие таблицы.
+        # Для подписок держим идемпотентную миграцию без Alembic.
+        await conn.execute(
+            text(
+                "ALTER TABLE users "
+                "ADD COLUMN IF NOT EXISTS subscription_until TIMESTAMPTZ"
+            )
+        )
 
     # ANN-индексы для быстрого поиска кандидатов по эмбеддингам.
     # Отдельные транзакции и best-effort: если pgvector не умеет HNSW,

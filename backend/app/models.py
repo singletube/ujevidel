@@ -34,12 +34,20 @@ class User(Base):
     avatar_color: Mapped[str] = mapped_column(String(20), default="#6366f1", nullable=False)
     # Задел под связку с Telegram-ботом
     telegram_id: Mapped[int | None] = mapped_column(BigInteger, unique=True, nullable=True)
+    # Конец оплаченного периода подписки. NULL или прошлое — подписка неактивна.
+    subscription_until: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
     ratings: Mapped[list["UserRating"]] = relationship(back_populates="user", cascade="all, delete-orphan")
     favorite_actors: Mapped[list["FavoriteActor"]] = relationship(
         back_populates="user", cascade="all, delete-orphan"
     )
+
+    @property
+    def subscription_active(self) -> bool:
+        return self.subscription_until is not None and self.subscription_until > utcnow()
 
 
 class Movie(Base):
@@ -209,3 +217,32 @@ class TeamVote(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
     team: Mapped["Team"] = relationship(back_populates="votes")
+
+
+class SubscriptionCode(Base):
+    """
+    Код активации подписки.
+
+    Коды генерируются заранее (скрипт `scripts/subscription_codes.py`) и
+    продаются/раздаются как обычные промокоды. Активация одноразовая:
+    `activated_at` и `activated_by_user_id` фиксируют, кто и когда погасил код.
+    """
+
+    __tablename__ = "subscription_codes"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    code: Mapped[str] = mapped_column(String(32), unique=True, index=True, nullable=False)
+    # hour | day | month | quarter | year
+    plan: Mapped[str] = mapped_column(String(16), nullable=False)
+    duration_seconds: Mapped[int] = mapped_column(Integer, nullable=False)
+    # Метка партии/заказа, чтобы понимать, откуда код.
+    batch: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    activated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    activated_by_user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), index=True, nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    @property
+    def is_used(self) -> bool:
+        return self.activated_at is not None

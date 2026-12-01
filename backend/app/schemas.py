@@ -82,6 +82,8 @@ class UserPublic(BaseModel):
     display_name: str
     avatar_color: str
     telegram_id: int | None = None
+    subscription_until: datetime | None = None
+    subscription_active: bool = False
     created_at: datetime
 
     model_config = {"from_attributes": True}
@@ -91,6 +93,33 @@ class AuthResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
     user: UserPublic
+
+
+# --- Subscriptions ---
+class SubscriptionPlanOut(BaseModel):
+    key: str
+    label: str
+    duration_seconds: int
+
+
+class SubscriptionStatusOut(BaseModel):
+    active: bool
+    subscription_until: datetime | None = None
+    remaining_seconds: int
+    plans: list[SubscriptionPlanOut]
+
+
+class SubscriptionActivateRequest(BaseModel):
+    code: str = Field(min_length=4, max_length=64)
+
+
+class SubscriptionActivateResponse(BaseModel):
+    message: str
+    activated_plan: str
+    activated_plan_label: str
+    subscription_until: datetime
+    remaining_seconds: int
+    active: bool
 
 
 # --- Movies & Ratings ---

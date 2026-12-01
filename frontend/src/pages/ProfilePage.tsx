@@ -1,10 +1,16 @@
 import { useEffect, useState } from 'react'
-import { Brain, LogOut, Pencil, RefreshCw, Search } from 'lucide-react'
+import { Brain, CheckCircle2, Crown, KeyRound, LogOut, Pencil, RefreshCw, Search } from 'lucide-react'
 import { api } from '../api'
 import { EditRatingModal } from '../components/EditRatingModal'
 import { FavoriteActorsCard } from '../components/FavoriteActorsCard'
 import { getMoviePosterCandidates } from '../components/MoviePosterArt'
-import { CRITERIA_OPTIONS, type CollectionItem, type TasteProfile, type User } from '../types'
+import {
+  CRITERIA_OPTIONS,
+  type CollectionItem,
+  type SubscriptionStatus,
+  type TasteProfile,
+  type User,
+} from '../types'
 
 interface ProfilePageProps {
   user: User
@@ -13,9 +19,37 @@ interface ProfilePageProps {
 
 const CRITERIA_MAP = Object.fromEntries(CRITERIA_OPTIONS.map((c) => [c.key, c]))
 
+function formatUntil(iso: string | null | undefined): string {
+  if (!iso) return '—'
+  return new Date(iso).toLocaleString('ru-RU', {
+    day: '2-digit',
+    month: 'long',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+}
+
+function formatRemaining(seconds: number): string {
+  if (seconds <= 0) return '—'
+  const days = Math.floor(seconds / 86400)
+  const hours = Math.floor((seconds % 86400) / 3600)
+  const minutes = Math.floor((seconds % 3600) / 60)
+  if (days > 0) return `${days} д ${hours} ч`
+  if (hours > 0) return `${hours} ч ${minutes} мин`
+  return `${Math.max(1, minutes)} мин`
+}
+
 export function ProfilePage({ user, onLogout }: ProfilePageProps) {
   const [profile, setProfile] = useState<TasteProfile | null>(null)
   const [collection, setCollection] = useState<CollectionItem[]>([])
+  const [subscription, setSubscription] = useState<SubscriptionStatus | null>(null)
+  const [codeInput, setCodeInput] = useState('')
+  const [activating, setActivating] = useState(false)
+  const [subscriptionMsg, setSubscriptionMsg] = useState<{
+    ok: boolean
+    text: string
+  } | null>(null)
   const [tab, setTab] = useState<'watched' | 'watchlist' | 'not_watched'>('watched')
   const [filterText, setFilterText] = useState('')
   const [editingItem, setEditingItem] = useState<CollectionItem | null>(null)
@@ -23,14 +57,45 @@ export function ProfilePage({ user, onLogout }: ProfilePageProps) {
   const [training, setTraining] = useState(false)
 
   const loadData = async () => {
-    const [p, col] = await Promise.all([api.getTasteProfile(), api.getCollection()])
+    const [p, col, sub] = await Promise.all([
+      api.getTasteProfile(),
+      api.getCollection(),
+      api.getSubscriptionStatus(),
+    ])
     setProfile(p)
     setCollection(col)
+    setSubscription(sub)
   }
 
   useEffect(() => {
     void loadData()
   }, [])
+
+  const handleActivate = async (e: React.FormEvent) => {
+    e.preventDefault()
+    const code = codeInput.trim()
+    if (!code || activating) return
+    setActivating(true)
+    setSubscriptionMsg(null)
+    try {
+      const res = await api.activateSubscription(code)
+      setSubscription((prev) => ({
+        active: res.active,
+        subscription_until: res.subscription_until,
+        remaining_seconds: res.remaining_seconds,
+        plans: prev?.plans ?? [],
+      }))
+      setCodeInput('')
+      setSubscriptionMsg({ ok: true, text: res.message })
+    } catch (err) {
+      setSubscriptionMsg({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Не удалось активировать код',
+      })
+    } finally {
+      setActivating(false)
+    }
+  }
 
   const handleRetrain = async () => {
     setTraining(true)
@@ -79,6 +144,88 @@ export function ProfilePage({ user, onLogout }: ProfilePageProps) {
           <LogOut className="w-3.5 h-3.5" />
           Выйти
         </button>
+      </div>
+
+      <div className="rounded-3xl border border-zinc-800 bg-zinc-900/80 p-5 space-y-4">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-sm font-bold text-white flex items-center gap-2">
+            <Crown className="w-4 h-4 text-amber-400" />
+            Подписка
+          </h3>
+          <span
+            className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold ${
+              subscription?.active
+                ? 'bg-emerald-500/15 text-emerald-300'
+                : 'bg-zinc-800 text-zinc-400'
+            }`}
+          >
+            {subscription?.active ? 'Активна' : 'Не активна'}
+          </span>
+        </div>
+
+        {subscription?.active ? (
+          <div className="text-xs text-zinc-400 space-y-1">
+            <div>
+              Действует до{' '}
+              <span className="text-zinc-200 font-semibold">
+                {formatUntil(subscription.subscription_until)}
+              </span>
+            </div>
+            <div>Осталось: {formatRemaining(subscription.remaining_seconds)}</div>
+          </div>
+        ) : (
+          <p className="text-xs text-zinc-400">
+            Введите код активации, чтобы открыть подписку на час, день, месяц,
+            3 месяца или год.
+          </p>
+        )}
+
+        {subscription && subscription.plans.length > 0 && (
+          <div className="flex flex-wrap gap-1.5">
+            {subscription.plans.map((plan) => (
+              <span
+                key={plan.key}
+                className="px-2 py-1 rounded-lg bg-zinc-950 border border-zinc-800 text-[11px] text-zinc-300"
+              >
+                {plan.label}
+              </span>
+            ))}
+          </div>
+        )}
+
+        <form onSubmit={handleActivate} className="flex gap-2">
+          <div className="relative flex-1">
+            <KeyRound className="w-3.5 h-3.5 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={codeInput}
+              onChange={(e) => setCodeInput(e.target.value.toUpperCase())}
+              maxLength={64}
+              placeholder="UJ-XXXX-XXXX-XXXX"
+              className="w-full rounded-xl bg-zinc-950 border border-zinc-800 pl-8 pr-3 py-2.5 text-xs text-white font-mono tracking-wide placeholder:text-zinc-600 focus:outline-none focus:border-indigo-500"
+            />
+          </div>
+          <button
+            type="submit"
+            disabled={activating || !codeInput.trim()}
+            className="px-3.5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold disabled:opacity-50 shrink-0"
+          >
+            {activating ? 'Проверяем...' : 'Активировать'}
+          </button>
+        </form>
+
+        {subscriptionMsg && (
+          <p
+            className={`text-xs rounded-xl px-3 py-2 border flex items-center gap-1.5 ${
+              subscriptionMsg.ok
+                ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                : 'bg-red-500/10 border-red-500/30 text-red-300'
+            }`}
+          >
+            {subscriptionMsg.ok && <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />}
+            {subscriptionMsg.text}
+          </p>
+        )}
       </div>
 
       {profile && (

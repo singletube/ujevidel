@@ -10,6 +10,9 @@ import type {
   Movie,
   RateMovieResponse,
   RecommendationItem,
+  SubscriptionActivateResponse,
+  SubscriptionPlan,
+  SubscriptionStatus,
   TasteProfile,
   TeamPreview,
   TeamState,
@@ -211,5 +214,16 @@ export const api = {
     request<TeamState>(`/api/teams/${encodeURIComponent(code)}/vote`, {
       method: 'POST',
       body: JSON.stringify(payload),
+    }),
+
+  getSubscriptionPlans: () => request<SubscriptionPlan[]>('/api/subscriptions/plans'),
+
+  getSubscriptionStatus: () =>
+    request<SubscriptionStatus>('/api/subscriptions/status'),
+
+  activateSubscription: (code: string) =>
+    request<SubscriptionActivateResponse>('/api/subscriptions/activate', {
+      method: 'POST',
+      body: JSON.stringify({ code }),
     }),
 }
