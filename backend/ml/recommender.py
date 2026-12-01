@@ -15,12 +15,12 @@ from ml.features import (
     PersonWeights,
     compute_person_weights,
     heuristic_taste_score,
-    rating_to_signal,
+    preference_pair,
 )
 from ml.models.two_tower import ITEM_EMB_DIM, NUM_CRITERIA, MovieTwoTowerNet
 from ml.ranker import predict_taste_score
 from ml.train_two_tower import CHECKPOINT_PATH, MAX_HISTORY, movie_to_tensors
-from ml.vibe_encoder import VIBE_CONCEPTS, encode_vibe_text
+from ml.vibe_encoder import VIBE_CONCEPTS, encode_vibe_query, hf_vibe_active
 
 
 @lru_cache(maxsize=1)
@@ -105,20 +105,23 @@ def clear_user_vector_cache() -> None:
 
 def _ratings_signature(ratings: list[UserRating]) -> tuple:
     """Подпись истории: меняется при любой правке оценки или переобучении."""
-    watched = [r for r in ratings if r.status == "watched"]
-    watched.sort(key=lambda r: (r.updated_at, r.id), reverse=True)
+    history = [
+        r for r in ratings if r.status in ("watched", "watchlist")
+    ]
+    history.sort(key=lambda r: (r.updated_at, r.id), reverse=True)
     return (
         _checkpoint_token(),
         tuple(
             (
                 r.movie_id,
+                r.status,
                 r.updated_at.isoformat() if r.updated_at else "",
                 r.score,
                 r.quick_verdict,
                 tuple(r.liked_criteria or []),
                 tuple(r.disliked_criteria or []),
             )
-            for r in watched[:MAX_HISTORY]
+            for r in history[:MAX_HISTORY]
         ),
     )
 
@@ -277,14 +280,14 @@ def _predict_user_vector(
     user_id: int | None = None,
 ) -> np.ndarray | None:
     """Вычисляет 64d вектор вкуса пользователя через UserTower нейросети."""
-    watched = [
+    history = [
         r
         for r in ratings
-        if r.status == "watched" and r.movie_id in movies_by_id
+        if r.status in ("watched", "watchlist") and r.movie_id in movies_by_id
     ]
     # Самые свежие оценки важнее старых, а не «первые попавшиеся из БД».
-    watched.sort(key=lambda r: (r.updated_at, r.id), reverse=True)
-    if not watched:
+    history.sort(key=lambda r: (r.updated_at, r.id), reverse=True)
+    if not history:
         return None
 
     model = _load_trained_model()
@@ -300,7 +303,7 @@ def _predict_user_vector(
 
     device = get_compute_device()
     hist_embs, hist_sigs, hist_crits, hist_masks = [], [], [], []
-    for r in watched[:MAX_HISTORY]:
+    for r in history[:MAX_HISTORY]:
         m = movies_by_id[r.movie_id]
         if m.item_embedding is not None:
             emb = list(m.item_embedding)
@@ -317,7 +320,7 @@ def _predict_user_vector(
                     .cpu()
                     .tolist()
                 )
-        sig, crit = rating_to_signal(r)
+        sig, crit = preference_pair(r)
         hist_embs.append(emb)
         hist_sigs.append([sig])
         hist_crits.append(crit)
@@ -346,6 +349,29 @@ def _predict_user_vector(
     return vector
 
 
+def _vibe_match_threshold(
+    movies: list[Movie],
+    vibe_vec: np.ndarray | None,
+) -> float:
+    """Порог релевантности вайба относительно пула кандидатов.
+
+    У HF-эмбеддингов косинус почти всегда высокий (0.7–0.9), поэтому
+    фиксированный порог 0.25 пропускает всё. Берём верхнюю часть
+    распределения: так в «точное попадание» идут действительно близкие
+    по атмосфере фильмы, а остальные получают штраф.
+    """
+    if vibe_vec is None:
+        return 0.25
+    sims = [
+        float(np.dot(vibe_vec, np.asarray(movie.vibe_embedding, dtype=np.float32)))
+        for movie in movies
+        if movie.vibe_embedding is not None
+    ]
+    if not sims:
+        return 0.25
+    return max(0.25, float(np.percentile(sims, 60)))
+
+
 def _score_movie_for_user(
     movie: Movie,
     user_vec: np.ndarray | None,
@@ -355,6 +381,7 @@ def _score_movie_for_user(
     active_concepts: list[int] | None = None,
     favorite_actors: set[str] | None = None,
     neural_temperature: float = 3.5,
+    vibe_threshold: float = 0.25,
     use_ranker: bool = True,
 ) -> tuple[float, float, float, list[str], bool, int]:
     """
@@ -408,7 +435,7 @@ def _score_movie_for_user(
             )
             stem_hits = sum(1 for st in query_stems if st in hay)
 
-        if concept_hits > 0 or stem_hits > 0 or vibe_sim >= 0.25:
+        if concept_hits > 0 or stem_hits > 0 or vibe_sim >= vibe_threshold:
             vibe_matched = True
             reasons.append("Точное попадание в нужную атмосферу")
 
@@ -501,14 +528,16 @@ async def recommend_for_user(
     favorite_actors = favorite_by_user.get(user_id, set())
 
     vibe_vec = (
-        np.asarray(encode_vibe_text(vibe_query), dtype=np.float32)
+        np.asarray(encode_vibe_query(vibe_query), dtype=np.float32)
         if vibe_query.strip()
         else None
     )
     query_stems = extract_stems(vibe_query) if vibe_vec is not None else None
+    # Концепты в первых 64 измерениях есть только у хэш-энкодера. У HF-вектора
+    # координаты не соответствуют концептам, поэтому проверку отключаем.
     active_concepts = (
         [i for i in range(len(VIBE_CONCEPTS)) if vibe_vec[i] > 0.05]
-        if vibe_vec is not None
+        if vibe_vec is not None and not hf_vibe_active()
         else None
     )
 
@@ -524,6 +553,8 @@ async def recommend_for_user(
         year_from=year_from,
         year_to=year_to,
     )
+
+    vibe_threshold = _vibe_match_threshold(candidate_movies, vibe_vec)
 
     matched_candidates: list[RecommendationItemOut] = []
     fallback_candidates: list[RecommendationItemOut] = []
@@ -552,6 +583,7 @@ async def recommend_for_user(
             active_concepts=active_concepts,
             favorite_actors=favorite_actors,
             neural_temperature=neural_temperature,
+            vibe_threshold=vibe_threshold,
         )
         rec = RecommendationItemOut(
             movie=MovieOut.model_validate(m),
@@ -620,7 +652,7 @@ async def recommend_for_team(
         )
 
     vibe_vec = (
-        np.asarray(encode_vibe_text(vibe_query), dtype=np.float32)
+        np.asarray(encode_vibe_query(vibe_query), dtype=np.float32)
         if vibe_query.strip()
         else None
     )
@@ -645,6 +677,7 @@ async def recommend_for_team(
         )
 
     results = []
+    vibe_threshold = _vibe_match_threshold(pool, vibe_vec)
     for m in pool:
         if "сериал" in (m.title_ru or "").lower():
             continue
@@ -666,6 +699,7 @@ async def recommend_for_team(
                 weights=weights,
                 favorite_actors=fav_set,
                 neural_temperature=neural_temperature,
+                vibe_threshold=vibe_threshold,
             )
             per_user_scores.append(sc)
             total_favorite_hits += fav_hits

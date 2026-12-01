@@ -1,15 +1,24 @@
+import asyncio
 from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.database import init_db
 from app.routers import actors, auth, movies, recommendations, teams
+from ml.vibe_encoder import hf_vibe_active
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     await init_db()
-    yield
+    # HF-модель грузится несколько секунд. Прогреваем её в фоне, чтобы
+    # первый поиск по вайбу не ждал загрузку энкодера.
+    warmup = asyncio.create_task(asyncio.to_thread(hf_vibe_active))
+    try:
+        yield
+    finally:
+        warmup.cancel()
 
 
 app = FastAPI(

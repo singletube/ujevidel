@@ -24,6 +24,8 @@ from ml.device import get_compute_device, get_device_label
 from ml.features import (
     compute_person_weights_from_pairs,
     heuristic_taste_score,
+    preference_pair,
+    preference_signal,
     rating_to_signal,
     soft_label as _soft_label,
 )
@@ -615,11 +617,12 @@ async def train_and_update_embeddings(db: AsyncSession, epochs: int = 18) -> dic
     movie_feats = {m.id: movie_to_tensors(m) for m in movies}
     movie_map = {m.id: m for m in movies}
 
-    # Собираем реальные оценки. Сортируем по времени: старые -> новые,
-    # чтобы валидация была на самых поздних оценках (честный time-based split).
+    # Собираем реальные оценки и «Буду смотреть» как слабые позитивы.
+    # Сортируем по времени: старые -> новые, чтобы валидация была на самых
+    # поздних оценках (честный time-based split).
     ratings_res = await db.execute(
         select(UserRating)
-        .where(UserRating.status == "watched")
+        .where(UserRating.status.in_(("watched", "watchlist")))
         .order_by(UserRating.updated_at.asc(), UserRating.id.asc())
     )
     all_ratings = list(ratings_res.scalars().all())
@@ -645,12 +648,13 @@ async def train_and_update_embeddings(db: AsyncSession, epochs: int = 18) -> dic
         if val_rs and train_rs:
             hist_pairs = []
             for hr in train_rs[-MAX_HISTORY:]:
-                sig, crit = rating_to_signal(hr)
+                sig, crit = preference_pair(hr)
                 hist_pairs.append((movie_map[hr.movie_id], sig, crit))
             targets = []
             for vr in val_rs:
-                sig, _ = rating_to_signal(vr)
-                targets.append((movie_map[vr.movie_id], _soft_label(sig)))
+                targets.append(
+                    (movie_map[vr.movie_id], _soft_label(preference_signal(vr)))
+                )
             val_groups[uid] = (hist_pairs, targets)
 
     # Leave-one-out по тренировочной части: мягкие цели вместо жёсткого порога 0/1.
@@ -662,9 +666,9 @@ async def train_and_update_embeddings(db: AsyncSession, epochs: int = 18) -> dic
             hist_rs = [r for j, r in enumerate(u_ratings) if j != idx][-MAX_HISTORY:]
             hist_pairs = []
             for hr in hist_rs:
-                sig, crit = rating_to_signal(hr)
+                sig, crit = preference_pair(hr)
                 hist_pairs.append((movie_map[hr.movie_id], sig, crit))
-            t_sig, _ = rating_to_signal(target_r)
+            t_sig = preference_signal(target_r)
             real_samples.append(
                 {
                     "hist_full": hist_pairs,
@@ -858,6 +862,7 @@ async def train_and_update_embeddings(db: AsyncSession, epochs: int = 18) -> dic
         "val_samples": best_metrics["samples"] if best_metrics else 0,
         "movies_updated": len(movies),
         "real_ratings_used": len(all_ratings),
+        "watchlist_used": sum(1 for r in all_ratings if r.status == "watchlist"),
         "train_samples": len(real_samples),
         "synthetic_samples": len(synth_samples),
         "ranker": ranker_metrics,

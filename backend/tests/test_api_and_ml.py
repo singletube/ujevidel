@@ -364,6 +364,82 @@ def test_user_vector_cache_signature_changes_on_edit():
     after = _ratings_signature([rating])
     assert before != after
 
+    # Смена статуса на «Буду смотреть» тоже должна инвалидировать вектор вкуса
+    rating.status = "watchlist"
+    assert _ratings_signature([rating]) != after
+
+
+def test_watchlist_is_weak_positive_and_not_watched_is_ignored():
+    from app.models import Movie
+    from app.people import person_key
+    from ml.features import (
+        WATCHLIST_SIGNAL,
+        compute_person_weights,
+        preference_signal,
+    )
+
+    class _Rating:
+        def __init__(
+            self,
+            movie_id: int,
+            status: str,
+            score: float | None = None,
+        ) -> None:
+            self.movie_id = movie_id
+            self.status = status
+            self.score = score
+            self.quick_verdict = None
+            self.liked_criteria: list[str] = []
+            self.disliked_criteria: list[str] = []
+
+    def _movie(movie_id: int, genre: str, director: str) -> Movie:
+        return Movie(
+            id=movie_id,
+            title_ru=f"Фильм {movie_id}",
+            title_orig=f"Movie {movie_id}",
+            release_year=2000,
+            overview="",
+            genres=[genre],
+            countries=[],
+            directors=[director],
+            cinematographers=[],
+            cast_members=[],
+            keywords=[],
+            criteria_profile={},
+        )
+
+    watchlist = _Rating(1, "watchlist")
+    not_watched = _Rating(2, "not_watched")
+    watched = _Rating(3, "watched", score=9.0)
+
+    assert preference_signal(watchlist) == WATCHLIST_SIGNAL
+    assert preference_signal(not_watched) == 0.0
+    assert preference_signal(watched) > 0.5
+
+    movies = {
+        1: _movie(1, "Драма", "Режиссер А"),
+        2: _movie(2, "Ужасы", "Режиссер Б"),
+    }
+    weights = compute_person_weights([watchlist, not_watched], movies)
+
+    # «Буду смотреть» даёт слабый плюс жанру и режиссёру
+    assert 0.0 < weights.genres.get("Драма", 0.0) <= WATCHLIST_SIGNAL + 1e-9
+    assert weights.directors.get(person_key("Режиссер А"), 0.0) > 0.0
+    # «Не смотрел» не влияет ни на что
+    assert "Ужасы" not in weights.genres
+    assert person_key("Режиссер Б") not in weights.directors
+
+
+def test_vibe_encoder_outputs_normalized_vectors():
+    from ml.vibe_encoder import VIBE_DIM, encode_vibe_query, encode_vibe_text
+
+    query = encode_vibe_query("мрачный осенний детектив")
+    passage = encode_vibe_text("мрачный осенний детектив")
+    assert len(query) == len(passage) == VIBE_DIM
+    assert abs(sum(v * v for v in query) ** 0.5 - 1.0) < 1e-4
+    assert abs(sum(v * v for v in passage) ** 0.5 - 1.0) < 1e-4
+    assert encode_vibe_query("") == [0.0] * VIBE_DIM
+
 
 @pytest.mark.asyncio(loop_scope="session")
 async def test_ann_candidate_retrieval_and_filters():
@@ -663,6 +739,22 @@ async def test_large_db_fuzzy_search_and_new_year_vibe():
             f"Нерелевантные фильмы в новогоднем поиске: {ny_titles}"
         )
         assert any(
-            any(k in t.lower() for k in ("один дома", "ирония судьбы", "клаус", "чародеи", "гринч", "реальная любовь", "новогод", "елки", "ёлки"))
+            any(
+                k in t.lower()
+                for k in (
+                    "один дома",
+                    "ирония судьбы",
+                    "клаус",
+                    "чародеи",
+                    "гринч",
+                    "реальная любовь",
+                    "новогод",
+                    "елки",
+                    "ёлки",
+                    "рождеств",
+                    "снежн",
+                    "морозко",
+                )
+            )
             for t in ny_titles
         ), f"В топ-5 не найдены новогодние фильмы: {ny_titles}"

@@ -67,6 +67,39 @@ def soft_label(signal: float) -> float:
     return float(max(0.0, min(1.0, (signal + 1.0) / 2.0)))
 
 
+# «Буду смотреть» — слабый положительный сигнал: пользователь ещё не оценил
+# фильм, но явно им заинтересовался. «Не смотрел» предпочтений не несёт.
+WATCHLIST_SIGNAL = 0.18
+
+
+def preference_signal(rating: UserRating) -> float:
+    """Сигнал предпочтения: watched — сильный, watchlist — слабый, иначе 0."""
+    if rating.status == "watchlist":
+        return WATCHLIST_SIGNAL
+    if rating.status != "watched":
+        return 0.0
+
+    sig, _ = rating_to_signal(rating)
+    if abs(sig) < 0.05:
+        if rating.quick_verdict == "like":
+            sig = 0.2
+        elif rating.quick_verdict == "dislike":
+            sig = -0.2
+        else:
+            sig = 0.0
+    return sig
+
+
+def preference_pair(rating: UserRating) -> tuple[float, list[float]]:
+    """Сигнал и вектор критериев для UserTower с учётом слабых статусов."""
+    sig = preference_signal(rating)
+    if rating.status == "watched":
+        _, crit = rating_to_signal(rating)
+    else:
+        crit = [0.0] * len(CRITERIA_ORDER)
+    return sig, crit
+
+
 def clip01(value: float) -> float:
     return float(max(0.0, min(1.0, value)))
 
@@ -140,21 +173,14 @@ def compute_person_weights(
     """Строит предпочтения пользователя по оценкам из БД."""
     events: list[tuple[Movie, float, set[str], set[str]]] = []
     for rating in ratings:
-        if rating.status != "watched":
+        # «Не смотрел» не несёт предпочтения, «буду смотреть» — слабый плюс.
+        if rating.status not in ("watched", "watchlist"):
             continue
         movie = movies_by_id.get(rating.movie_id)
         if movie is None:
             continue
 
-        sig, _ = rating_to_signal(rating)
-        if abs(sig) < 0.05:
-            if rating.quick_verdict == "like":
-                sig = 0.2
-            elif rating.quick_verdict == "dislike":
-                sig = -0.2
-            else:
-                sig = 0.0
-
+        sig = preference_signal(rating)
         liked = set(rating.liked_criteria or [])
         disliked = set(rating.disliked_criteria or [])
         events.append((movie, sig, liked, disliked))

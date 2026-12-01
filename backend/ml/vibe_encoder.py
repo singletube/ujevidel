@@ -1,13 +1,18 @@
 import hashlib
+import logging
 import math
 import re
+import threading
 from functools import lru_cache
 
 import numpy as np
 
 from app.config import settings
 
+logger = logging.getLogger(__name__)
+
 VIBE_DIM = 384
+_HF_LOCK = threading.Lock()
 
 # Группы атмосферных/семантических концептов (первые 64 измерения вектора выделены под явные вайб-концепты,
 # остальные 320 — под стеммы слов и символьные n-граммы). Это дает отличное качество даже без интернета.
@@ -55,32 +60,31 @@ def _hash_bucket(token: str, start: int, size: int) -> int:
 def _load_hf_model():
     if not settings.use_hf_vibe_model:
         return None
-    try:
-        from sentence_transformers import SentenceTransformer
+    # Первая загрузка занимает секунды; lock не даёт нескольким потокам
+    # (прогрев + первый запрос) загружать модель параллельно.
+    with _HF_LOCK:
+        try:
+            from sentence_transformers import SentenceTransformer
 
-        return SentenceTransformer(settings.hf_vibe_model_name)
-    except Exception:
-        return None
+            model = SentenceTransformer(settings.hf_vibe_model_name)
+            logger.info("HF vibe-энкодер загружен: %s", settings.hf_vibe_model_name)
+            return model
+        except Exception as exc:
+            logger.warning(
+                "HF vibe-энкодер недоступен (%s), используется хэш-энкодер", exc
+            )
+            return None
 
 
-def encode_vibe_text(text: str) -> list[float]:
-    """
-    Превращает текст (описание фильма, жанры, ключевые слова или поисковый запрос по вайбу)
-    в L2-нормированный вектор размерности 384 для поиска в pgvector.
-    """
-    cleaned = (text or "").strip()
-    if not cleaned:
-        return [0.0] * VIBE_DIM
+def hf_vibe_active() -> bool:
+    """True, если реально используется HF-модель, а не хэш-фоллбэк."""
+    return _load_hf_model() is not None
 
-    hf_model = _load_hf_model()
-    if hf_model is not None:
-        vec = hf_model.encode(cleaned, normalize_embeddings=True)
-        arr = np.asarray(vec, dtype=np.float32)
-        if arr.shape[0] == VIBE_DIM:
-            return arr.tolist()
 
+def _hash_vibe(text: str) -> list[float]:
+    """Локальный офлайн-энкодер: концепты + стеммы + символьные 3-граммы."""
     vec = np.zeros(VIBE_DIM, dtype=np.float32)
-    lowered = cleaned.lower()
+    lowered = text.lower()
 
     # 1. Семантические концепты (первые 64 координаты, с усиленным весом)
     for idx, (_, stems) in enumerate(VIBE_CONCEPTS):
@@ -107,3 +111,50 @@ def encode_vibe_text(text: str) -> list[float]:
     if norm > 1e-8:
         vec /= norm
     return vec.tolist()
+
+
+def encode_vibe_texts(
+    texts: list[str],
+    *,
+    is_query: bool = False,
+) -> list[list[float]]:
+    """
+    Кодирует пачку текстов в L2-нормированные векторы 384d.
+
+    Для E5-моделей важны префиксы: `query:` для поискового запроса и
+    `passage:` для описания фильма. Без них качество заметно падает.
+    """
+    cleaned = [(text or "").strip() for text in texts]
+    if not cleaned:
+        return []
+
+    hf_model = _load_hf_model()
+    if hf_model is not None:
+        prefix = "query: " if is_query else "passage: "
+        non_empty = [i for i, text in enumerate(cleaned) if text]
+        if non_empty:
+            inputs = [prefix + cleaned[i] for i in non_empty]
+            vectors = hf_model.encode(
+                inputs,
+                normalize_embeddings=True,
+                batch_size=32,
+                show_progress_bar=False,
+            )
+            arr = np.asarray(vectors, dtype=np.float32)
+            if arr.ndim == 2 and arr.shape[1] == VIBE_DIM:
+                result = [[0.0] * VIBE_DIM for _ in cleaned]
+                for position, index in enumerate(non_empty):
+                    result[index] = arr[position].tolist()
+                return result
+
+    return [_hash_vibe(text) if text else [0.0] * VIBE_DIM for text in cleaned]
+
+
+def encode_vibe_text(text: str, *, is_query: bool = False) -> list[float]:
+    """Превращает текст фильма или поисковый запрос в вектор 384d."""
+    return encode_vibe_texts([text], is_query=is_query)[0]
+
+
+def encode_vibe_query(text: str) -> list[float]:
+    """Вектор поискового запроса по вайбу (с query-префиксом для E5)."""
+    return encode_vibe_text(text, is_query=True)
