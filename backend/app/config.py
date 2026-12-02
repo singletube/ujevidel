@@ -37,6 +37,10 @@ class Settings(BaseSettings):
     telegram_link_ttl_minutes: int = 15
     # Базовый URL Bot API. Отдельная настройка упрощает тесты и прокси.
     telegram_api_base: str = "https://api.telegram.org"
+    # Если DNS/часть IP Telegram заблокированы, можно явно указать рабочий
+    # IP. Бот подменит только разрешение имени api.telegram.org в своём
+    # процессе; TLS-сертификат и SNI остаются настоящими.
+    telegram_api_ip: str = ""
     # Прокси для Bot API, если api.telegram.org недоступен напрямую.
     # Пример: http://user:pass@host:3128 или socks5://host:1080
     # (для SOCKS нужен пакет socksio: pip install "httpx[socks]").

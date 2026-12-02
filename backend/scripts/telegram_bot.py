@@ -24,8 +24,10 @@ from __future__ import annotations
 import asyncio
 import html
 import logging
+import socket
 import sys
 from datetime import timezone
+from urllib.parse import urlparse
 
 import httpx
 from sqlalchemy import func, select
@@ -48,6 +50,14 @@ POLL_TIMEOUT = 30
 MAX_MESSAGE_LEN = 4000
 RECOMMEND_LIMIT = 5
 
+
+def _redact(text: str) -> str:
+    """Убирает токен бота из сообщений об ошибках и логов."""
+    token = settings.telegram_bot_token.strip()
+    if token:
+        return text.replace(token, "***")
+    return text
+
 COMMANDS = [
     {"command": "recommend", "description": "Подобрать фильмы по вкусу"},
     {"command": "random", "description": "Случайный фильм из базы"},
@@ -69,6 +79,48 @@ HELP_TEXT = (
 
 class TelegramAPIError(RuntimeError):
     pass
+
+
+_original_getaddrinfo = socket.getaddrinfo
+_dns_override_installed = False
+
+
+def install_dns_override() -> None:
+    """
+    Подменяет DNS только для хоста Bot API в текущем процессе.
+
+    В некоторых сетях `api.telegram.org` резолвится в заблокированный IP,
+    хотя другие IP Telegram доступны. Настройка `TELEGRAM_API_IP` позволяет
+    подключиться к рабочему IP, сохранив настоящее имя для TLS/SNI.
+    """
+    global _dns_override_installed
+    if _dns_override_installed or not settings.telegram_api_ip.strip():
+        return
+
+    host = urlparse(settings.telegram_api_base).hostname or "api.telegram.org"
+    target_ip = settings.telegram_api_ip.strip()
+
+    def _getaddrinfo(
+        name,
+        port,
+        family=0,
+        type=0,
+        proto=0,
+        flags=0,
+    ):
+        if name in (host, host.encode("utf-8")):
+            return _original_getaddrinfo(
+                target_ip, port, family, type, proto, flags
+            )
+        return _original_getaddrinfo(name, port, family, type, proto, flags)
+
+    socket.getaddrinfo = _getaddrinfo
+    _dns_override_installed = True
+    logger.info(
+        "Bot API DNS override: %s -> %s",
+        host,
+        target_ip,
+    )
 
 
 class TelegramAPI:
@@ -467,9 +519,15 @@ async def _handle_update(api: TelegramAPI, update: dict) -> None:
                 chat_id,
                 "Я понимаю команды. Нажмите /help или попробуйте /recommend.",
             )
-    except Exception:
+    except Exception as exc:
         # Пользователь не должен оставаться без ответа из-за сбоя модели/БД.
-        logger.exception("Ошибка команды %r", command)
+        # Для сетевых ошибок не печатаем traceback: в URL есть токен.
+        logger.error(
+            "Ошибка команды %r: %s",
+            command,
+            _redact(str(exc)),
+            exc_info=not isinstance(exc, httpx.HTTPError),
+        )
         try:
             await _send(
                 api,
@@ -498,6 +556,11 @@ async def run_bot() -> int:
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
+    # httpx/httpcore логируют полный URL, а в нём токен бота. Гасим их
+    # INFO-логи, чтобы секрет не попадал в файлы и journald.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
+    install_dns_override()
     await init_db()
 
     api = TelegramAPI(settings.telegram_bot_token, settings.telegram_api_base)
@@ -506,7 +569,7 @@ async def run_bot() -> int:
             await api.delete_webhook()
             await api.set_my_commands()
         except (httpx.HTTPError, TelegramAPIError) as exc:
-            logger.warning("Не удалось подготовить бота: %s", exc)
+            logger.warning("Не удалось подготовить бота: %s", _redact(str(exc)))
 
         logger.info("Бот @%s запущен (long polling)", bot_username())
         offset = 0
@@ -514,7 +577,7 @@ async def run_bot() -> int:
             try:
                 updates = await api.get_updates(offset)
             except (httpx.HTTPError, TelegramAPIError) as exc:
-                logger.warning("getUpdates: %s", exc)
+                logger.warning("getUpdates: %s", _redact(str(exc)))
                 await asyncio.sleep(3)
                 continue
 

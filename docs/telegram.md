@@ -30,6 +30,8 @@ TELEGRAM_BOT_USERNAME=ujevidel_bot
 TELEGRAM_LINK_TTL_MINUTES=15
 # Обычно менять не нужно; отдельная настройка удобна для тестов/прокси.
 TELEGRAM_API_BASE=https://api.telegram.org
+# Если DNS отдаёт заблокированный IP, можно закрепить рабочий.
+TELEGRAM_API_IP=
 # Если api.telegram.org недоступен напрямую (регион/фаервол).
 # Пример: http://user:pass@host:3128 или socks5://host:1080.
 TELEGRAM_PROXY=
@@ -43,10 +45,12 @@ $env:PYTHONPATH='.'
 @'
 import httpx
 from app.config import settings
+from scripts.telegram_bot import install_dns_override
+
+install_dns_override()
 token = settings.telegram_bot_token.strip()
 res = httpx.get(
     f"{settings.telegram_api_base}/bot{token}/getMe",
-    proxy=settings.telegram_proxy.strip() or None,
     timeout=20,
 )
 print(res.json())
@@ -213,8 +217,30 @@ token.used_at = now
 ### Если `api.telegram.org` недоступен
 
 В некоторых сетях и регионах Telegram Bot API блокируется: `getUpdates` и
-`sendMessage` падают с `ConnectTimeout`. Бот должен запускаться там, где
-`api.telegram.org:443` доступен, либо через прокси:
+`sendMessage` падают с `ConnectTimeout`. Есть три рабочих варианта.
+
+**1. Закрепить рабочий IP (без прав администратора).** Часто DNS отдаёт
+заблокированный адрес, хотя другие IP Telegram доступны. Проверьте:
+
+```powershell
+# Какой IP отдаёт DNS
+Resolve-DnsName api.telegram.org
+
+# Проверьте несколько известных IP
+Test-NetConnection 149.154.167.220 -Port 443
+```
+
+Если какой-то IP открыт, задайте его:
+
+```dotenv
+TELEGRAM_API_IP=149.154.167.220
+```
+
+Бот подменит разрешение имени только в своём процессе: TLS-сертификат и SNI
+остаются настоящими, hosts-файл и права администратора не нужны. IP может
+измениться — тогда найдите новый тем же способом.
+
+**2. Прокси.** Если доступен HTTP/SOCKS-прокси:
 
 ```dotenv
 TELEGRAM_PROXY=http://user:pass@proxy-host:3128
@@ -222,9 +248,11 @@ TELEGRAM_PROXY=http://user:pass@proxy-host:3128
 TELEGRAM_PROXY=socks5://proxy-host:1080
 ```
 
-Для SOCKS-прокси установите `pip install "httpx[socks]"`. Альтернатива —
-запустить бота на зарубежном сервере и оставить API/БД на текущем, если
-разрешить подключение к PostgreSQL.
+Для SOCKS-прокси установите `pip install "httpx[socks]"`.
+
+**3. Другой сервер.** Запустите бота на VPS, где `api.telegram.org:443`
+доступен, и разрешите ему подключение к PostgreSQL. API и фронтенд можно
+оставить на текущем сервере.
 
 Проверка доступности:
 
