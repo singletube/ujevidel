@@ -28,6 +28,16 @@ class Settings(BaseSettings):
     admin_login_attempts: int = 10
     admin_login_window_seconds: int = 600
 
+    # Telegram-бот. Пустой TELEGRAM_BOT_TOKEN полностью выключает бота:
+    # API привязки отвечает 503, polling-скрипт не стартует.
+    telegram_bot_token: str = ""
+    # Username бота без @ — нужен для deep-link вида t.me/<username>?start=...
+    telegram_bot_username: str = ""
+    # Сколько живёт одноразовая ссылка привязки.
+    telegram_link_ttl_minutes: int = 15
+    # Базовый URL Bot API. Отдельная настройка упрощает тесты и прокси.
+    telegram_api_base: str = "https://api.telegram.org"
+
     tmdb_api_key: str = ""
     kinopoisk_api_key: str = ""
     kinopoisk_dev_key: str = ""

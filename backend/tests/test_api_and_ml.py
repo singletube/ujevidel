@@ -1633,3 +1633,224 @@ async def test_admin_panel_flow():
             assert remaining.json()[0]["id"] == used_id
     finally:
         settings.admin_secret = old_secret
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_telegram_link_flow():
+    from uuid import uuid4
+
+    from sqlalchemy import select
+
+    from app.config import settings
+    from app.database import AsyncSessionLocal
+    from app.models import TelegramLinkToken
+    from app.telegram import (
+        consume_link_token,
+        find_user_by_telegram_id,
+        hash_link_token,
+    )
+
+    old_token = settings.telegram_bot_token
+    old_username = settings.telegram_bot_username
+    settings.telegram_bot_token = "test-token"
+    settings.telegram_bot_username = "ujevidel_test_bot"
+    try:
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            suffix = uuid4().hex[:8]
+            token, user_id = await _register(
+                client,
+                f"tg_{suffix}",
+                f"tg_{suffix}@test.local",
+                "Телеграм",
+            )
+            headers = {"Authorization": f"Bearer {token}"}
+
+            status_res = await client.get("/api/telegram/status", headers=headers)
+            assert status_res.status_code == 200, status_res.text
+            assert status_res.json() == {
+                "configured": True,
+                "linked": False,
+                "telegram_id": None,
+                "telegram_username": None,
+            }
+
+            link_res = await client.post("/api/telegram/link", headers=headers)
+            assert link_res.status_code == 200, link_res.text
+            payload = link_res.json()
+            assert payload["bot_username"] == "ujevidel_test_bot"
+            assert payload["deep_link"] == (
+                f"https://t.me/ujevidel_test_bot?start={payload['token']}"
+            )
+            raw = payload["token"]
+
+            # В БД лежит только SHA-256 токена, а не сам токен.
+            async with AsyncSessionLocal() as db:
+                stored = (
+                    await db.execute(
+                        select(TelegramLinkToken).where(
+                            TelegramLinkToken.user_id == user_id
+                        )
+                    )
+                ).scalar_one()
+                assert stored.token_hash == hash_link_token(raw)
+                assert stored.token_hash != raw
+
+            telegram_id = 700_000_000 + (user_id % 100_000_000)
+            async with AsyncSessionLocal() as db:
+                result = await consume_link_token(
+                    db, raw, telegram_id, f"tg_{suffix}"
+                )
+            assert result.status == "linked"
+            assert result.user is not None and result.user.id == user_id
+
+            # Повторный update после рестарта бота не пугает пользователя.
+            async with AsyncSessionLocal() as db:
+                again = await consume_link_token(
+                    db, raw, telegram_id, f"tg_{suffix}"
+                )
+            assert again.status == "already_linked"
+
+            linked = await client.get("/api/telegram/status", headers=headers)
+            assert linked.json()["linked"] is True
+            assert linked.json()["telegram_id"] == telegram_id
+            assert linked.json()["telegram_username"] == f"tg_{suffix}"
+
+            unlinked = await client.delete("/api/telegram/link", headers=headers)
+            assert unlinked.status_code == 200
+            assert unlinked.json()["linked"] is False
+
+            async with AsyncSessionLocal() as db:
+                assert await find_user_by_telegram_id(db, telegram_id) is None
+    finally:
+        settings.telegram_bot_token = old_token
+        settings.telegram_bot_username = old_username
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_telegram_link_token_expiry_and_conflict():
+    from datetime import timedelta
+    from uuid import uuid4
+
+    from sqlalchemy import select
+
+    from app.config import settings
+    from app.database import AsyncSessionLocal
+    from app.models import TelegramLinkToken
+    from app.subscriptions import utcnow
+    from app.telegram import consume_link_token
+
+    old_token = settings.telegram_bot_token
+    old_username = settings.telegram_bot_username
+    settings.telegram_bot_token = "test-token"
+    settings.telegram_bot_username = "ujevidel_test_bot"
+    try:
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            suffix = uuid4().hex[:8]
+            token_a, user_a = await _register(
+                client,
+                f"tga_{suffix}",
+                f"tga_{suffix}@test.local",
+                "Первый",
+            )
+            token_b, user_b = await _register(
+                client,
+                f"tgb_{suffix}",
+                f"tgb_{suffix}@test.local",
+                "Второй",
+            )
+            headers_a = {"Authorization": f"Bearer {token_a}"}
+            headers_b = {"Authorization": f"Bearer {token_b}"}
+
+            link_a = await client.post("/api/telegram/link", headers=headers_a)
+            raw_a = link_a.json()["token"]
+            telegram_id = 800_000_000 + (user_a % 100_000_000)
+            async with AsyncSessionLocal() as db:
+                assert (
+                    await consume_link_token(db, raw_a, telegram_id, None)
+                ).status == "linked"
+
+            # Тот же Telegram нельзя привязать ко второму аккаунту.
+            link_b = await client.post("/api/telegram/link", headers=headers_b)
+            raw_b = link_b.json()["token"]
+            async with AsyncSessionLocal() as db:
+                conflict = await consume_link_token(db, raw_b, telegram_id, None)
+            assert conflict.status == "conflict"
+
+            # Истёкший токен не привязывается.
+            expired_res = await client.post("/api/telegram/link", headers=headers_b)
+            raw_expired = expired_res.json()["token"]
+            async with AsyncSessionLocal() as db:
+                row = (
+                    await db.execute(
+                        select(TelegramLinkToken).where(
+                            TelegramLinkToken.user_id == user_b
+                        )
+                    )
+                ).scalar_one()
+                row.expires_at = utcnow() - timedelta(seconds=1)
+                await db.commit()
+            async with AsyncSessionLocal() as db:
+                expired = await consume_link_token(
+                    db, raw_expired, telegram_id + 1, None
+                )
+            assert expired.status == "expired"
+
+            # Неизвестный/подделанный токен.
+            async with AsyncSessionLocal() as db:
+                unknown = await consume_link_token(
+                    db, "not-a-real-token", telegram_id + 2, None
+                )
+            assert unknown.status == "not_found"
+
+            await client.delete("/api/telegram/link", headers=headers_a)
+    finally:
+        settings.telegram_bot_token = old_token
+        settings.telegram_bot_username = old_username
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_telegram_disabled_without_token():
+    from uuid import uuid4
+
+    from app.config import settings
+
+    old_token = settings.telegram_bot_token
+    old_username = settings.telegram_bot_username
+    settings.telegram_bot_token = ""
+    settings.telegram_bot_username = ""
+    try:
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            suffix = uuid4().hex[:8]
+            token, _ = await _register(
+                client,
+                f"tgoff_{suffix}",
+                f"tgoff_{suffix}@test.local",
+                "Без бота",
+            )
+            headers = {"Authorization": f"Bearer {token}"}
+
+            status_res = await client.get("/api/telegram/status", headers=headers)
+            assert status_res.status_code == 200
+            assert status_res.json()["configured"] is False
+            assert status_res.json()["linked"] is False
+
+            link_res = await client.post("/api/telegram/link", headers=headers)
+            assert link_res.status_code == 503
+    finally:
+        settings.telegram_bot_token = old_token
+        settings.telegram_bot_username = old_username
+
+
+def test_telegram_bot_parsing_and_chunks():
+    from scripts.telegram_bot import _chunks, _parse_command
+
+    assert _parse_command("/recommend@ujevidel_bot мрачный осенний") == (
+        "recommend",
+        "мрачный осенний",
+    )
+    assert _parse_command("/help") == ("help", "")
+    assert _parse_command("просто текст") == ("", "")
+    assert len(_chunks("a" * 3000 + "\n\n" + "b" * 3000)) == 2

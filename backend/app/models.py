@@ -33,8 +33,10 @@ class User(Base):
     display_name: Mapped[str] = mapped_column(String(120), nullable=False)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     avatar_color: Mapped[str] = mapped_column(String(20), default="#6366f1", nullable=False)
-    # Задел под связку с Telegram-ботом
+    # Связка с Telegram-ботом. telegram_id — числовой id чата, username —
+    # человекочитаемый @ник для профиля (может отсутствовать).
     telegram_id: Mapped[int | None] = mapped_column(BigInteger, unique=True, nullable=True)
+    telegram_username: Mapped[str | None] = mapped_column(String(64), nullable=True)
     # Конец оплаченного периода подписки. NULL или прошлое — подписка неактивна.
     subscription_until: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
@@ -312,6 +314,35 @@ class SubscriptionAttempt(Base):
     # subscription-user | subscription-ip | admin-login-ip
     scope: Mapped[str] = mapped_column(String(32), nullable=False)
     key: Mapped[str] = mapped_column(String(128), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+
+
+class TelegramLinkToken(Base):
+    """
+    Одноразовый токен привязки Telegram к аккаунту.
+
+    Сайт генерирует токен и отдаёт deep-link `t.me/<bot>?start=<token>`.
+    Бот обменивает токен на `users.telegram_id`. В БД хранится только
+    SHA-256 от токена: утечка дампа не даёт привязать чужой Telegram.
+    """
+
+    __tablename__ = "telegram_link_tokens"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    token_hash: Mapped[str] = mapped_column(
+        String(64), unique=True, index=True, nullable=False
+    )
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    used_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, nullable=False
     )

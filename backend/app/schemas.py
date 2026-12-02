@@ -82,6 +82,7 @@ class UserPublic(BaseModel):
     display_name: str
     avatar_color: str
     telegram_id: int | None = None
+    telegram_username: str | None = None
     subscription_until: datetime | None = None
     subscription_active: bool = False
     created_at: datetime
@@ -133,6 +134,21 @@ class SubscriptionEventOut(BaseModel):
     previous_until: datetime | None = None
     new_until: datetime
     created_at: datetime
+
+
+# --- Telegram ---
+class TelegramStatusOut(BaseModel):
+    configured: bool
+    linked: bool
+    telegram_id: int | None = None
+    telegram_username: str | None = None
+
+
+class TelegramLinkOut(BaseModel):
+    deep_link: str
+    token: str
+    expires_at: datetime
+    bot_username: str
 
 
 # --- Admin ---

@@ -96,6 +96,12 @@ async def init_db() -> None:
                 "ADD COLUMN IF NOT EXISTS subscription_until TIMESTAMPTZ"
             )
         )
+        await conn.execute(
+            text(
+                "ALTER TABLE users "
+                "ADD COLUMN IF NOT EXISTS telegram_username VARCHAR(64)"
+            )
+        )
         # Коды хранятся как HMAC-SHA256 (64 hex-символа), поэтому старую
         # колонку VARCHAR(32) нужно расширить. Миграция идемпотентна.
         await conn.execute(

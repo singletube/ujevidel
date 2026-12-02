@@ -5,6 +5,7 @@ export interface User {
   display_name: string
   avatar_color: string
   telegram_id?: number | null
+  telegram_username?: string | null
   subscription_until?: string | null
   subscription_active?: boolean
   created_at: string
@@ -49,6 +50,20 @@ export interface SubscriptionEvent {
   previous_until?: string | null
   new_until: string
   created_at: string
+}
+
+export interface TelegramStatus {
+  configured: boolean
+  linked: boolean
+  telegram_id?: number | null
+  telegram_username?: string | null
+}
+
+export interface TelegramLink {
+  deep_link: string
+  token: string
+  expires_at: string
+  bot_username: string
 }
 
 export interface AdminLoginResponse {
