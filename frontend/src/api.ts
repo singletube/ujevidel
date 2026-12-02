@@ -324,9 +324,9 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  adminRevokeCode: (code: string) =>
-    adminRequest<{ status: string; code: string }>(
-      `/api/admin/subscriptions/codes/${encodeURIComponent(code)}`,
+  adminRevokeCode: (codeId: number) =>
+    adminRequest<{ status: string; id: number }>(
+      `/api/admin/subscriptions/codes/${codeId}`,
       { method: 'DELETE' }
     ),
 

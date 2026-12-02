@@ -8,6 +8,7 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
@@ -226,12 +227,17 @@ class SubscriptionCode(Base):
     Коды генерируются заранее (скрипт `scripts/subscription_codes.py`) и
     продаются/раздаются как обычные промокоды. Активация одноразовая:
     `activated_at` и `activated_by_user_id` фиксируют, кто и когда погасил код.
+
+    В `code` хранится только HMAC-SHA256 от нормализованного кода. Plaintext
+    существует лишь в момент генерации и в ответе админ-API/CLI. Для
+    поддержки и списков хранится `code_masked` вида `UJ-****-****-JKMN`.
     """
 
     __tablename__ = "subscription_codes"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    code: Mapped[str] = mapped_column(String(32), unique=True, index=True, nullable=False)
+    code: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
+    code_masked: Mapped[str | None] = mapped_column(String(32), nullable=True)
     # hour | day | month | quarter | year
     plan: Mapped[str] = mapped_column(String(16), nullable=False)
     duration_seconds: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -278,6 +284,34 @@ class SubscriptionEvent(Base):
         DateTime(timezone=True), nullable=True
     )
     new_until: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+
+
+class SubscriptionAttempt(Base):
+    """
+    Попытка ввода кода/секрета для DB-backed rate limit.
+
+    Хранится в PostgreSQL, а не в памяти: лимит общий для всех воркеров,
+    переживает перезапуск и не обнуляется при деплое. Строки старше окна
+    удаляются при каждой новой попытке.
+    """
+
+    __tablename__ = "subscription_attempts"
+    __table_args__ = (
+        Index(
+            "ix_subscription_attempts_lookup",
+            "scope",
+            "key",
+            "created_at",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    # subscription-user | subscription-ip | admin-login-ip
+    scope: Mapped[str] = mapped_column(String(32), nullable=False)
+    key: Mapped[str] = mapped_column(String(128), nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, nullable=False
     )

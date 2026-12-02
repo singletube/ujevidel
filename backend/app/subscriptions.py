@@ -8,8 +8,12 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import secrets
 from datetime import datetime, timedelta, timezone
+
+from app.config import settings
 
 # Алфавит без визуально неоднозначных символов (0/O, 1/I/L),
 # чтобы код можно было продиктовать по телефону.
@@ -70,6 +74,68 @@ def normalize_code(raw: str) -> str:
         ]
         return f"{CODE_PREFIX}-{'-'.join(groups)}"
     return raw.strip().upper().replace(" ", "")
+
+
+CODE_HASH_LEN = 64
+CODE_MASK = "****"
+
+
+def code_pepper() -> str:
+    """Секрет для HMAC. Отдельный pepper важнее JWT-секрета."""
+    return settings.subscription_code_pepper or settings.jwt_secret
+
+
+def hash_code(raw: str) -> str:
+    """
+    Необратимый HMAC-SHA256 от нормализованного кода.
+
+    В БД хранится только хеш: даже при утечке дампа восстановить коды
+    невозможно без pepper. HMAC (а не голый SHA-256) не даёт перебирать
+    коды по радужным таблицам.
+    """
+    normalized = normalize_code(raw)
+    digest = hmac.new(
+        code_pepper().encode("utf-8"),
+        normalized.encode("utf-8"),
+        hashlib.sha256,
+    )
+    return digest.hexdigest()
+
+
+def is_hashed_code(value: str) -> bool:
+    """Похоже ли значение на HMAC-хеш (а не на старый plaintext-код)."""
+    return len(value) == CODE_HASH_LEN and all(
+        ch in "0123456789abcdef" for ch in value.lower()
+    )
+
+
+def mask_code(raw: str) -> str:
+    """
+    Маска для админки и истории: `UJ-****-****-JKMN`.
+
+    Последняя группа нужна поддержке, чтобы отличить коды между собой,
+    но 8 из 12 символов остаются скрытыми.
+    """
+    normalized = normalize_code(raw)
+    if is_hashed_code(normalized):
+        return CODE_MASK
+    parts = normalized.split("-")
+    if len(parts) == 4 and all(parts):
+        return f"{parts[0]}-{CODE_MASK}-{CODE_MASK}-{parts[3]}"
+    if len(normalized) > 6:
+        return f"{normalized[:2]}{CODE_MASK}{normalized[-4:]}"
+    return CODE_MASK
+
+
+def public_code(value: str | None) -> str | None:
+    """Безопасное представление кода для API: никогда не отдаём plaintext."""
+    if not value:
+        return None
+    if "*" in value:
+        return value
+    if is_hashed_code(value):
+        return CODE_MASK
+    return mask_code(value)
 
 
 def utcnow() -> datetime:

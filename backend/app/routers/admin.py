@@ -1,7 +1,7 @@
 import hmac
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -9,6 +9,7 @@ from app.auth import create_admin_token, get_admin
 from app.config import settings
 from app.database import get_db
 from app.models import SubscriptionCode, SubscriptionEvent, User
+from app.rate_limit import AttemptLimit, enforce_attempt_limits
 from app.schemas import (
     AdminBatchOut,
     AdminCodeOut,
@@ -21,7 +22,7 @@ from app.schemas import (
     SubscriptionEventOut,
 )
 from app.subscription_codes import create_subscription_codes
-from app.subscriptions import SUBSCRIPTION_PLANS, is_active, normalize_code, plan_label
+from app.subscriptions import SUBSCRIPTION_PLANS, is_active, plan_label, public_code
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
 
@@ -53,7 +54,7 @@ def _event_out(event: SubscriptionEvent) -> SubscriptionEventOut:
         plan_label=plan_label(event.plan),
         duration_seconds=event.duration_seconds,
         kind=event.kind,
-        code=event.code,
+        code=public_code(event.code),
         batch=event.batch,
         previous_until=event.previous_until,
         new_until=event.new_until,
@@ -62,10 +63,29 @@ def _event_out(event: SubscriptionEvent) -> SubscriptionEventOut:
 
 
 @router.post("/login", response_model=AdminLoginResponse)
-async def admin_login(payload: AdminLoginRequest):
+async def admin_login(
+    payload: AdminLoginRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
     """Обменивает ADMIN_SECRET на короткоживущий админ-токен."""
     _require_configured()
-    if not hmac.compare_digest(payload.secret, settings.admin_secret):
+    client_host = request.client.host if request.client else "unknown"
+    await enforce_attempt_limits(
+        db,
+        [
+            AttemptLimit(
+                "admin-login-ip",
+                client_host,
+                settings.admin_login_attempts,
+                settings.admin_login_window_seconds,
+            )
+        ],
+    )
+    if not hmac.compare_digest(
+        payload.secret.encode("utf-8"),
+        settings.admin_secret.encode("utf-8"),
+    ):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Неверный секрет",
@@ -129,7 +149,8 @@ async def list_subscription_codes(
     result = await db.execute(query)
     return [
         AdminCodeOut(
-            code=item.code,
+            id=item.id,
+            code_masked=item.code_masked or "****",
             plan=item.plan,
             plan_label=plan_label(item.plan),
             duration_seconds=item.duration_seconds,
@@ -173,17 +194,21 @@ async def generate_subscription_codes(
     )
 
 
-@router.delete("/subscriptions/codes/{code}")
+@router.delete("/subscriptions/codes/{code_id}")
 async def revoke_subscription_code(
-    code: str,
+    code_id: int,
     _: dict = Depends(get_admin),
     db: AsyncSession = Depends(get_db),
 ):
-    """Удаляет неиспользованный код. Погашенные коды не отзываются."""
-    normalized = normalize_code(code)
+    """
+    Удаляет неиспользованный код по его id.
+
+    Отзыв по id, а не по тексту кода: полного кода в БД нет (только хеш),
+    да и админка не должна знать секрет. Погашенные коды не отзываются.
+    """
     result = await db.execute(
         select(SubscriptionCode)
-        .where(SubscriptionCode.code == normalized)
+        .where(SubscriptionCode.id == code_id)
         .with_for_update()
     )
     subscription_code = result.scalar_one_or_none()
@@ -199,7 +224,7 @@ async def revoke_subscription_code(
         )
     await db.delete(subscription_code)
     await db.commit()
-    return {"status": "deleted", "code": normalized}
+    return {"status": "deleted", "id": code_id}
 
 
 @router.get("/users", response_model=list[AdminUserOut])

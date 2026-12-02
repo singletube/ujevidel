@@ -6,7 +6,7 @@ from app.auth import get_current_user
 from app.config import settings
 from app.database import get_db
 from app.models import SubscriptionCode, SubscriptionEvent, User
-from app.rate_limit import subscription_code_limiter
+from app.rate_limit import AttemptLimit, enforce_attempt_limits
 from app.schemas import (
     SubscriptionActivateRequest,
     SubscriptionActivateResponse,
@@ -16,9 +16,12 @@ from app.schemas import (
 )
 from app.subscriptions import (
     SUBSCRIPTION_PLANS,
+    hash_code,
     is_active,
+    mask_code,
     normalize_code,
     plan_label,
+    public_code,
     remaining_seconds,
     subscription_end,
     utcnow,
@@ -77,7 +80,7 @@ async def get_subscription_history(
             plan_label=plan_label(event.plan),
             duration_seconds=event.duration_seconds,
             kind=event.kind,
-            code=event.code,
+            code=public_code(event.code),
             batch=event.batch,
             previous_until=event.previous_until,
             new_until=event.new_until,
@@ -103,26 +106,50 @@ async def activate_subscription_code(
     """
     # Защита от перебора: лимит на пользователя и отдельный, более мягкий —
     # на IP (у одного человека может быть несколько аккаунтов за NAT).
+    # Счётчики в БД, поэтому лимит общий для всех воркеров.
     client_host = request.client.host if request.client else "unknown"
-    await subscription_code_limiter.check(
-        f"sub-user:{current_user.id}",
-        settings.subscription_code_attempts,
-        settings.subscription_code_window_seconds,
-    )
-    await subscription_code_limiter.check(
-        f"sub-ip:{client_host}",
-        settings.subscription_code_attempts * 10,
-        settings.subscription_code_window_seconds,
+    await enforce_attempt_limits(
+        db,
+        [
+            AttemptLimit(
+                "subscription-user",
+                str(current_user.id),
+                settings.subscription_code_attempts,
+                settings.subscription_code_window_seconds,
+            ),
+            AttemptLimit(
+                "subscription-ip",
+                client_host,
+                settings.subscription_code_attempts * 10,
+                settings.subscription_code_window_seconds,
+            ),
+        ],
     )
 
-    code = normalize_code(payload.code)
+    code_hash = hash_code(payload.code)
 
     result = await db.execute(
         select(SubscriptionCode)
-        .where(SubscriptionCode.code == code)
+        .where(SubscriptionCode.code == code_hash)
         .with_for_update()
     )
     subscription_code = result.scalar_one_or_none()
+
+    if subscription_code is None:
+        # Совместимость с кодами, созданными до перехода на хеши. Обычно
+        # init_db уже выполнил backfill, но запасной путь защищает от
+        # незавершённой миграции. Найденный plaintext сразу мигрируем.
+        legacy_code = normalize_code(payload.code)
+        result = await db.execute(
+            select(SubscriptionCode)
+            .where(SubscriptionCode.code == legacy_code)
+            .with_for_update()
+        )
+        subscription_code = result.scalar_one_or_none()
+        if subscription_code is not None:
+            subscription_code.code_masked = mask_code(legacy_code)
+            subscription_code.code = code_hash
+
     if subscription_code is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -156,7 +183,7 @@ async def activate_subscription_code(
         SubscriptionEvent(
             user_id=current_user.id,
             code_id=subscription_code.id,
-            code=subscription_code.code,
+            code=public_code(subscription_code.code_masked or payload.code),
             batch=subscription_code.batch,
             plan=subscription_code.plan,
             duration_seconds=subscription_code.duration_seconds,

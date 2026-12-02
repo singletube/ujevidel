@@ -28,6 +28,7 @@ from app.models import SubscriptionCode
 from app.subscription_codes import create_subscription_codes
 from app.subscriptions import (
     SUBSCRIPTION_PLANS,
+    hash_code,
     normalize_code,
     plan_label,
 )
@@ -64,16 +65,25 @@ async def list_codes(
 
 
 async def revoke_code(raw_code: str) -> bool:
-    """Удаляет неиспользованный код. Возвращает False, если код уже погашен."""
-    code = normalize_code(raw_code)
+    """Удаляет неиспользованный код. Возвращает False, если код не найден."""
+    code_hash = hash_code(raw_code)
     await init_db()
     async with AsyncSessionLocal() as db:
         result = await db.execute(
             select(SubscriptionCode)
-            .where(SubscriptionCode.code == code)
+            .where(SubscriptionCode.code == code_hash)
             .with_for_update()
         )
         subscription_code = result.scalar_one_or_none()
+        if subscription_code is None:
+            # Запасной путь для БД, где backfill ещё не выполнился.
+            legacy = normalize_code(raw_code)
+            result = await db.execute(
+                select(SubscriptionCode)
+                .where(SubscriptionCode.code == legacy)
+                .with_for_update()
+            )
+            subscription_code = result.scalar_one_or_none()
         if subscription_code is None:
             return False
         if subscription_code.activated_at is not None:
@@ -102,7 +112,8 @@ def _cmd_list(args: argparse.Namespace) -> None:
     print(f"{'КОД':<20} {'ТАРИФ':<10} {'СТАТУС':<12} BATCH")
     for item in codes:
         status = "использован" if item.is_used else "свободен"
-        print(f"{item.code:<20} {item.plan:<10} {status:<12} {item.batch or '-'}")
+        masked = item.code_masked or "****"
+        print(f"{masked:<20} {item.plan:<10} {status:<12} {item.batch or '-'}")
 
 
 def _cmd_revoke(args: argparse.Namespace) -> None:

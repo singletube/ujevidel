@@ -57,7 +57,8 @@ export interface AdminLoginResponse {
 }
 
 export interface AdminCode {
-  code: string
+  id: number
+  code_masked: string
   plan: string
   plan_label: string
   duration_seconds: number

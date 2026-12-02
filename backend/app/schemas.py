@@ -146,7 +146,9 @@ class AdminLoginResponse(BaseModel):
 
 
 class AdminCodeOut(BaseModel):
-    code: str
+    id: int
+    # Полный код в БД не хранится — только маска для списка.
+    code_masked: str
     plan: str
     plan_label: str
     duration_seconds: int

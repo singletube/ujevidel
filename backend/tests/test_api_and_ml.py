@@ -1213,9 +1213,16 @@ async def test_subscription_code_activation_flow():
     from datetime import datetime, timezone
     from uuid import uuid4
 
+    from sqlalchemy import select
+
     from app.database import AsyncSessionLocal
     from app.models import SubscriptionCode
-    from app.subscriptions import SUBSCRIPTION_PLANS, plan_seconds
+    from app.subscriptions import (
+        SUBSCRIPTION_PLANS,
+        hash_code,
+        mask_code,
+        plan_seconds,
+    )
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
@@ -1246,7 +1253,8 @@ async def test_subscription_code_activation_flow():
         async with AsyncSessionLocal() as db:
             db.add(
                 SubscriptionCode(
-                    code=hour_code,
+                    code=hash_code(hour_code),
+                    code_masked=mask_code(hour_code),
                     plan="hour",
                     duration_seconds=plan_seconds("hour"),
                     batch=f"test-{suffix}",
@@ -1254,13 +1262,26 @@ async def test_subscription_code_activation_flow():
             )
             db.add(
                 SubscriptionCode(
-                    code=day_code,
+                    code=hash_code(day_code),
+                    code_masked=mask_code(day_code),
                     plan="day",
                     duration_seconds=plan_seconds("day"),
                     batch=f"test-{suffix}",
                 )
             )
             await db.commit()
+
+            # В БД нет plaintext: только HMAC-хеш и маска.
+            stored = (
+                await db.execute(
+                    select(SubscriptionCode).where(
+                        SubscriptionCode.code == hash_code(hour_code)
+                    )
+                )
+            ).scalar_one()
+            assert stored.code != hour_code
+            assert len(stored.code) == 64
+            assert stored.code_masked == mask_code(hour_code)
 
         # Код можно ввести строчными буквами и без дефисов.
         raw_input = hour_code.replace("-", "").lower()
@@ -1318,12 +1339,12 @@ async def test_subscription_code_activation_flow():
         assert len(history) == 2
         assert history[0]["plan"] == "day"
         assert history[0]["kind"] == "extension"
-        assert history[0]["code"] == day_code
+        assert history[0]["code"] == mask_code(day_code)
         assert history[0]["duration_seconds"] == 86400
         assert history[0]["previous_until"] is not None
         assert history[1]["plan"] == "hour"
         assert history[1]["kind"] == "activation"
-        assert history[1]["code"] == hour_code
+        assert history[1]["code"] == mask_code(hour_code)
         assert history[1]["previous_until"] is None
         assert history[1]["new_until"] == activated_data["subscription_until"]
 
@@ -1392,6 +1413,16 @@ async def test_subscription_code_rate_limit():
         )
         headers = {"Authorization": f"Bearer {token}"}
 
+        # Чистим счётчики, чтобы лимит не зависел от порядка тестов.
+        from sqlalchemy import delete
+
+        from app.database import AsyncSessionLocal
+        from app.models import SubscriptionAttempt
+
+        async with AsyncSessionLocal() as db:
+            await db.execute(delete(SubscriptionAttempt))
+            await db.commit()
+
         old_attempts = settings.subscription_code_attempts
         settings.subscription_code_attempts = 3
         try:
@@ -1414,6 +1445,40 @@ async def test_subscription_code_rate_limit():
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_admin_login_rate_limit():
+    from sqlalchemy import delete
+
+    from app.config import settings
+    from app.database import AsyncSessionLocal
+    from app.models import SubscriptionAttempt
+
+    async with AsyncSessionLocal() as db:
+        await db.execute(delete(SubscriptionAttempt))
+        await db.commit()
+
+    old_secret = settings.admin_secret
+    old_attempts = settings.admin_login_attempts
+    settings.admin_secret = "test-admin-secret"
+    settings.admin_login_attempts = 3
+    try:
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            for _ in range(3):
+                res = await client.post(
+                    "/api/admin/login", json={"secret": "wrong-secret"}
+                )
+                assert res.status_code == 401
+            blocked = await client.post(
+                "/api/admin/login", json={"secret": "wrong-secret"}
+            )
+            assert blocked.status_code == 429
+            assert blocked.headers.get("retry-after")
+    finally:
+        settings.admin_secret = old_secret
+        settings.admin_login_attempts = old_attempts
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_admin_panel_flow():
     from uuid import uuid4
 
@@ -1421,6 +1486,15 @@ async def test_admin_panel_flow():
 
     old_secret = settings.admin_secret
     settings.admin_secret = "test-admin-secret"
+
+    from sqlalchemy import delete
+
+    from app.database import AsyncSessionLocal
+    from app.models import SubscriptionAttempt
+
+    async with AsyncSessionLocal() as db:
+        await db.execute(delete(SubscriptionAttempt))
+        await db.commit()
     try:
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as client:
@@ -1434,6 +1508,12 @@ async def test_admin_panel_flow():
                 "/api/admin/login", json={"secret": "wrong-secret"}
             )
             assert bad_login.status_code == 401
+
+            # Не-ASCII секрет не должен ронять compare_digest в 500.
+            bad_unicode = await client.post(
+                "/api/admin/login", json={"secret": "неверный-секрет"}
+            )
+            assert bad_unicode.status_code == 401
 
             login = await client.post(
                 "/api/admin/login", json={"secret": "test-admin-secret"}
@@ -1470,7 +1550,22 @@ async def test_admin_panel_flow():
                 headers=admin_headers,
             )
             assert listed.status_code == 200
-            assert len(listed.json()) == 2
+            listed_items = listed.json()
+            assert len(listed_items) == 2
+
+            # Список отдаёт только маску, а не полный код.
+            from app.subscriptions import mask_code
+
+            assert {item["code_masked"] for item in listed_items} == {
+                mask_code(codes[0]),
+                mask_code(codes[1]),
+            }
+            assert all("id" in item for item in listed_items)
+            assert all(
+                codes[0] not in item["code_masked"]
+                and codes[1] not in item["code_masked"]
+                for item in listed_items
+            )
 
             batches = await client.get(
                 "/api/admin/subscriptions/batches", headers=admin_headers
@@ -1505,16 +1600,27 @@ async def test_admin_panel_flow():
             history_data = history.json()
             assert history_data["user"]["subscription_active"] is True
             assert len(history_data["events"]) == 1
-            assert history_data["events"][0]["code"] == codes[0]
+            assert history_data["events"][0]["code"] == mask_code(codes[0])
 
-            # Использованный код отозвать нельзя, свободный — можно.
+            used_id = next(
+                item["id"]
+                for item in listed_items
+                if item["code_masked"] == mask_code(codes[0])
+            )
+            free_id = next(
+                item["id"]
+                for item in listed_items
+                if item["code_masked"] == mask_code(codes[1])
+            )
+
+            # Использованный код отозвать нельзя, свободный — можно (по id).
             revoke_used = await client.delete(
-                f"/api/admin/subscriptions/codes/{codes[0]}",
+                f"/api/admin/subscriptions/codes/{used_id}",
                 headers=admin_headers,
             )
             assert revoke_used.status_code == 409
             revoke_free = await client.delete(
-                f"/api/admin/subscriptions/codes/{codes[1]}",
+                f"/api/admin/subscriptions/codes/{free_id}",
                 headers=admin_headers,
             )
             assert revoke_free.status_code == 200
@@ -1524,5 +1630,6 @@ async def test_admin_panel_flow():
                 headers=admin_headers,
             )
             assert len(remaining.json()) == 1
+            assert remaining.json()[0]["id"] == used_id
     finally:
         settings.admin_secret = old_secret
