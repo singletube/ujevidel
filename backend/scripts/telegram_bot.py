@@ -76,8 +76,10 @@ class TelegramAPI:
 
     def __init__(self, token: str, base_url: str) -> None:
         self._base = f"{base_url.rstrip('/')}/bot{token}"
+        proxy = settings.telegram_proxy.strip() or None
         self._client = httpx.AsyncClient(
-            timeout=httpx.Timeout(POLL_TIMEOUT + 15, connect=10)
+            timeout=httpx.Timeout(POLL_TIMEOUT + 15, connect=10),
+            proxy=proxy,
         )
 
     async def close(self) -> None:

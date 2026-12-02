@@ -30,6 +30,27 @@ TELEGRAM_BOT_USERNAME=ujevidel_bot
 TELEGRAM_LINK_TTL_MINUTES=15
 # Обычно менять не нужно; отдельная настройка удобна для тестов/прокси.
 TELEGRAM_API_BASE=https://api.telegram.org
+# Если api.telegram.org недоступен напрямую (регион/фаервол).
+# Пример: http://user:pass@host:3128 или socks5://host:1080.
+TELEGRAM_PROXY=
+```
+
+Проверить токен и узнать username можно запросом `getMe`:
+
+```powershell
+cd backend
+$env:PYTHONPATH='.'
+@'
+import httpx
+from app.config import settings
+token = settings.telegram_bot_token.strip()
+res = httpx.get(
+    f"{settings.telegram_api_base}/bot{token}/getMe",
+    proxy=settings.telegram_proxy.strip() or None,
+    timeout=20,
+)
+print(res.json())
+'@ | .\.venv\Scripts\python.exe -
 ```
 
 3. Запустите бота отдельно от API:
@@ -188,6 +209,28 @@ token.used_at = now
   фильма или вайб не ломали разметку Telegram.
 
 ## 8. Запуск в проде
+
+### Если `api.telegram.org` недоступен
+
+В некоторых сетях и регионах Telegram Bot API блокируется: `getUpdates` и
+`sendMessage` падают с `ConnectTimeout`. Бот должен запускаться там, где
+`api.telegram.org:443` доступен, либо через прокси:
+
+```dotenv
+TELEGRAM_PROXY=http://user:pass@proxy-host:3128
+# или
+TELEGRAM_PROXY=socks5://proxy-host:1080
+```
+
+Для SOCKS-прокси установите `pip install "httpx[socks]"`. Альтернатива —
+запустить бота на зарубежном сервере и оставить API/БД на текущем, если
+разрешить подключение к PostgreSQL.
+
+Проверка доступности:
+
+```powershell
+Test-NetConnection api.telegram.org -Port 443
+```
 
 Бот — долгоживущий процесс. Держите **ровно один** экземпляр на один токен:
 при двух polling-процессах Telegram отвечает `409 Conflict`.
