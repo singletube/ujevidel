@@ -35,13 +35,11 @@ class Settings(BaseSettings):
     # 0 — без ограничения. Приглашённый получает бонус в любом случае.
     referral_max_rewards: int = 20
 
-    # Telegram-бот. Пустой TELEGRAM_BOT_TOKEN полностью выключает бота:
-    # API привязки отвечает 503, polling-скрипт не стартует.
+    # Telegram-бот. Пустой TELEGRAM_BOT_TOKEN полностью выключает бота.
+    # У бота собственные аккаунты: каждый чат — отдельный пользователь.
     telegram_bot_token: str = ""
-    # Username бота без @ — нужен для deep-link вида t.me/<username>?start=...
+    # Username бота без @ — используется только в логах и документации.
     telegram_bot_username: str = ""
-    # Сколько живёт одноразовая ссылка привязки.
-    telegram_link_ttl_minutes: int = 15
     # Базовый URL Bot API. Отдельная настройка упрощает тесты и прокси.
     telegram_api_base: str = "https://api.telegram.org"
     # Если DNS/часть IP Telegram заблокированы, можно явно указать рабочий

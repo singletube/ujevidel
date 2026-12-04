@@ -13,7 +13,6 @@ from collections import defaultdict
 
 from fastapi import (
     APIRouter,
-    BackgroundTasks,
     Depends,
     HTTPException,
     Query,
@@ -29,7 +28,6 @@ from sqlalchemy.orm import selectinload
 from app.auth import decode_access_token, get_current_user
 from app.database import AsyncSessionLocal, get_db
 from app.models import Movie, Pair, PairMember, PairVote, User
-from app.notifications import notify_pair_joined, notify_pair_match
 from app.schemas import (
     MovieOut,
     PairCandidateOut,
@@ -293,7 +291,6 @@ async def get_pair_preview(
 @router.post("/api/pairs/{code}/join", response_model=PairStateOut)
 async def join_pair(
     code: str,
-    background_tasks: BackgroundTasks,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -316,11 +313,6 @@ async def join_pair(
             detail="В паре уже два участника",
         )
 
-    existing_members = [
-        member.user
-        for member in pair.members
-        if member.user_id != current_user.id
-    ]
     db.add(PairMember(pair_id=pair.id, user_id=current_user.id))
     pair.status = "active"
     try:
@@ -333,13 +325,6 @@ async def join_pair(
         )
 
     pair = await _load_pair_by_code(db, code)
-    background_tasks.add_task(
-        notify_pair_joined,
-        pair.id,
-        pair.name,
-        current_user,
-        existing_members,
-    )
     return await _broadcast_state(db, pair)
 
 
@@ -404,7 +389,6 @@ async def generate_pair_candidates(
 async def vote_pair_movie(
     code: str,
     payload: PairVoteRequest,
-    background_tasks: BackgroundTasks,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -449,26 +433,12 @@ async def vote_pair_movie(
         for v in pair.votes
         if v.movie_id == payload.movie_id and v.vote == "like"
     }
-    already_matched = (
-        pair.status == "matched" and pair.matched_movie_id == payload.movie_id
-    )
-    new_match = bool(member_ids and member_ids.issubset(liked_user_ids))
-    new_match = new_match and not already_matched
     if member_ids and member_ids.issubset(liked_user_ids):
         pair.status = "matched"
         pair.matched_movie_id = payload.movie_id
 
-    matched_movie = await db.get(Movie, payload.movie_id) if new_match else None
     await db.commit()
     pair = await _load_pair_by_code(db, code)
-    if new_match and matched_movie is not None:
-        background_tasks.add_task(
-            notify_pair_match,
-            pair.id,
-            payload.movie_id,
-            matched_movie.title_ru,
-            [member.user for member in pair.members],
-        )
     return await _broadcast_state(db, pair)
 
 

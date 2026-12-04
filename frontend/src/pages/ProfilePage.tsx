@@ -4,16 +4,13 @@ import {
   CheckCircle2,
   Copy,
   Crown,
-  ExternalLink,
   Gift,
   KeyRound,
   LogOut,
   Pencil,
   RefreshCw,
   Search,
-  Send,
   Shield,
-  Unlink,
 } from 'lucide-react'
 import { api, ApiError } from '../api'
 import { EditRatingModal } from '../components/EditRatingModal'
@@ -27,8 +24,6 @@ import {
   type SubscriptionEvent,
   type SubscriptionStatus,
   type TasteProfile,
-  type TelegramLink,
-  type TelegramStatus,
   type User,
 } from '../types'
 
@@ -77,13 +72,6 @@ export function ProfilePage({ user, onLogout, onOpenAdmin }: ProfilePageProps) {
   const [editingItem, setEditingItem] = useState<CollectionItem | null>(null)
   const [retrainMsg, setRetrainMsg] = useState<string | null>(null)
   const [training, setTraining] = useState(false)
-  const [telegram, setTelegram] = useState<TelegramStatus | null>(null)
-  const [telegramLink, setTelegramLink] = useState<TelegramLink | null>(null)
-  const [telegramBusy, setTelegramBusy] = useState(false)
-  const [telegramMsg, setTelegramMsg] = useState<{
-    ok: boolean
-    text: string
-  } | null>(null)
   const [referral, setReferral] = useState<ReferralInfo | null>(null)
   const [referralInput, setReferralInput] = useState('')
   const [referralBusy, setReferralBusy] = useState(false)
@@ -93,34 +81,22 @@ export function ProfilePage({ user, onLogout, onOpenAdmin }: ProfilePageProps) {
   } | null>(null)
 
   const loadData = async () => {
-    const [p, col, sub, hist, tg, ref] = await Promise.all([
+    const [p, col, sub, hist, ref] = await Promise.all([
       api.getTasteProfile(),
       api.getCollection(),
       api.getSubscriptionStatus(),
       api.getSubscriptionHistory(),
-      api.getTelegramStatus(),
       api.getReferralInfo(),
     ])
     setProfile(p)
     setCollection(col)
     setSubscription(sub)
     setSubscriptionHistory(hist)
-    setTelegram(tg)
     setReferral(ref)
   }
 
   useEffect(() => {
     void loadData()
-  }, [])
-
-  // Пользователь уходит в Telegram по ссылке и возвращается на вкладку.
-  // Обновляем статус, чтобы карточка не показывала «Не привязан» до reload.
-  useEffect(() => {
-    const onFocus = () => {
-      void api.getTelegramStatus().then(setTelegram).catch(() => undefined)
-    }
-    window.addEventListener('focus', onFocus)
-    return () => window.removeEventListener('focus', onFocus)
   }, [])
 
   const handleActivate = async (e: React.FormEvent) => {
@@ -176,80 +152,6 @@ export function ProfilePage({ user, onLogout, onOpenAdmin }: ProfilePageProps) {
       }
     } finally {
       setTraining(false)
-    }
-  }
-
-  const handleTelegramLink = async () => {
-    setTelegramBusy(true)
-    setTelegramMsg(null)
-    try {
-      const link = await api.createTelegramLink()
-      setTelegramLink(link)
-      setTelegramMsg({
-        ok: true,
-        text: 'Ссылка готова. Откройте бота и нажмите Start.',
-      })
-    } catch (err) {
-      setTelegramMsg({
-        ok: false,
-        text:
-          err instanceof Error ? err.message : 'Не удалось создать ссылку',
-      })
-    } finally {
-      setTelegramBusy(false)
-    }
-  }
-
-  const handleTelegramUnlink = async () => {
-    setTelegramBusy(true)
-    setTelegramMsg(null)
-    try {
-      const res = await api.unlinkTelegram()
-      setTelegram(res)
-      setTelegramLink(null)
-      setTelegramMsg({ ok: true, text: 'Telegram отвязан' })
-    } catch (err) {
-      setTelegramMsg({
-        ok: false,
-        text: err instanceof Error ? err.message : 'Не удалось отвязать Telegram',
-      })
-    } finally {
-      setTelegramBusy(false)
-    }
-  }
-
-  const handleTelegramNotifications = async (enabled: boolean) => {
-    setTelegramBusy(true)
-    setTelegramMsg(null)
-    try {
-      const res = await api.updateTelegramSettings(enabled)
-      setTelegram(res)
-      setTelegramMsg({
-        ok: true,
-        text: enabled
-          ? 'Уведомления включены'
-          : 'Уведомления выключены',
-      })
-    } catch (err) {
-      setTelegramMsg({
-        ok: false,
-        text:
-          err instanceof Error
-            ? err.message
-            : 'Не удалось изменить настройки уведомлений',
-      })
-    } finally {
-      setTelegramBusy(false)
-    }
-  }
-
-  const copyTelegramLink = async () => {
-    if (!telegramLink) return
-    try {
-      await navigator.clipboard.writeText(telegramLink.deep_link)
-      setTelegramMsg({ ok: true, text: 'Ссылка скопирована' })
-    } catch {
-      setTelegramMsg({ ok: false, text: 'Не удалось скопировать ссылку' })
     }
   }
 
@@ -602,163 +504,6 @@ export function ProfilePage({ user, onLogout, onOpenAdmin }: ProfilePageProps) {
               </p>
             )}
           </>
-        )}
-      </div>
-
-      <div className="rounded-3xl border border-zinc-800 bg-zinc-900/80 p-5 space-y-4">
-        <div className="flex items-center justify-between gap-2">
-          <h3 className="text-sm font-bold text-white flex items-center gap-2">
-            <Send className="w-4 h-4 text-sky-400" />
-            Telegram
-          </h3>
-          <span
-            className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold ${
-              telegram?.linked
-                ? 'bg-emerald-500/15 text-emerald-300'
-                : telegram?.configured
-                  ? 'bg-zinc-800 text-zinc-400'
-                  : 'bg-zinc-800 text-zinc-500'
-            }`}
-          >
-            {telegram === null
-              ? '…'
-              : telegram.linked
-                ? 'Привязан'
-                : telegram.configured
-                  ? 'Не привязан'
-                  : 'Выключен'}
-          </span>
-        </div>
-
-        {telegram === null ? (
-          <p className="text-xs text-zinc-500">Проверяем статус…</p>
-        ) : !telegram.configured ? (
-          <p className="text-xs text-zinc-400">
-            Бот не настроен на сервере. Нужны переменные{' '}
-            <code className="text-zinc-300">TELEGRAM_BOT_TOKEN</code> и{' '}
-            <code className="text-zinc-300">TELEGRAM_BOT_USERNAME</code>.
-          </p>
-        ) : telegram.linked ? (
-          <div className="space-y-3">
-            <p className="text-xs text-zinc-400">
-              Аккаунт привязан
-              {telegram.telegram_username
-                ? `: @${telegram.telegram_username}`
-                : ` (id ${telegram.telegram_id})`}
-              . В боте доступны <code className="text-zinc-300">/recommend</code>,{' '}
-              <code className="text-zinc-300">/random</code> и{' '}
-              <code className="text-zinc-300">/status</code>.
-            </p>
-
-            <div className="rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2.5 flex items-center justify-between gap-3">
-              <div className="min-w-0">
-                <div className="text-xs font-semibold text-zinc-200">
-                  Уведомления
-                </div>
-                <div className="text-[10px] text-zinc-500">
-                  Мэтч в паре, бонус за друга и окончание подписки
-                </div>
-              </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={telegram.notifications_enabled}
-                aria-label="Уведомления в Telegram"
-                disabled={telegramBusy}
-                onClick={() =>
-                  void handleTelegramNotifications(
-                    !telegram.notifications_enabled
-                  )
-                }
-                className={`relative w-11 h-6 rounded-full shrink-0 transition-colors disabled:opacity-50 ${
-                  telegram.notifications_enabled
-                    ? 'bg-sky-500'
-                    : 'bg-zinc-700'
-                }`}
-              >
-                <span
-                  className={`absolute top-0.5 left-0.5 w-5 h-5 rounded-full bg-white shadow transition-transform ${
-                    telegram.notifications_enabled
-                      ? 'translate-x-5'
-                      : 'translate-x-0'
-                  }`}
-                />
-              </button>
-            </div>
-
-            <button
-              type="button"
-              disabled={telegramBusy}
-              onClick={() => void handleTelegramUnlink()}
-              className="px-3 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-xs font-medium flex items-center gap-1.5 disabled:opacity-50"
-            >
-              <Unlink className="w-3.5 h-3.5" />
-              {telegramBusy ? 'Отвязываем...' : 'Отвязать Telegram'}
-            </button>
-          </div>
-        ) : (
-          <div className="space-y-3">
-            <p className="text-xs text-zinc-400">
-              Привяжите Telegram, чтобы получать персональные рекомендации прямо
-              в чате: подбор по вайбу, случайный фильм и статус подписки. После
-              привязки можно включить уведомления о паре, бонусе и подписке.
-            </p>
-            <button
-              type="button"
-              disabled={telegramBusy}
-              onClick={() => void handleTelegramLink()}
-              className="px-3.5 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
-            >
-              <Send className="w-3.5 h-3.5" />
-              {telegramBusy ? 'Готовим ссылку...' : 'Привязать Telegram'}
-            </button>
-
-            {telegramLink && (
-              <div className="space-y-2">
-                <a
-                  href={telegramLink.deep_link}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold"
-                >
-                  <ExternalLink className="w-3.5 h-3.5" />
-                  Открыть @{telegramLink.bot_username}
-                </a>
-                <div className="rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2">
-                  <div className="text-[10px] text-zinc-500 mb-1">
-                    Ссылка одноразовая и действует до{' '}
-                    {formatUntil(telegramLink.expires_at)}
-                  </div>
-                  <div className="text-[10px] font-mono text-zinc-400 break-all">
-                    {telegramLink.deep_link}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => void copyTelegramLink()}
-                  className="px-3 py-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-[11px] font-medium flex items-center gap-1.5"
-                >
-                  <Copy className="w-3 h-3" />
-                  Скопировать ссылку
-                </button>
-              </div>
-            )}
-          </div>
-        )}
-
-        {telegramMsg && (
-          <p
-            className={`text-xs rounded-xl px-3 py-2 border flex items-center gap-1.5 ${
-              telegramMsg.ok
-                ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
-                : 'bg-red-500/10 border-red-500/30 text-red-300'
-            }`}
-          >
-            {telegramMsg.ok && (
-              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-            )}
-            {telegramMsg.text}
-          </p>
         )}
       </div>
 

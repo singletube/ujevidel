@@ -1,22 +1,12 @@
-from fastapi import (
-    APIRouter,
-    BackgroundTasks,
-    Depends,
-    HTTPException,
-    Query,
-    Request,
-    status,
-)
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import get_current_user
 from app.config import settings
 from app.database import get_db
-from app.models import SubscriptionCode, SubscriptionEvent, User
-from app.notifications import notify_referral_bonus
+from app.models import SubscriptionEvent, User
 from app.rate_limit import AttemptLimit, enforce_attempt_limits
-from app.referrals import reward_referral_on_activation
 from app.schemas import (
     SubscriptionActivateRequest,
     SubscriptionActivateResponse,
@@ -24,17 +14,17 @@ from app.schemas import (
     SubscriptionPlanOut,
     SubscriptionStatusOut,
 )
+from app.subscription_activation import (
+    CodeAlreadyActivated,
+    CodeNotFound,
+    activate_subscription,
+)
 from app.subscriptions import (
     SUBSCRIPTION_PLANS,
-    hash_code,
     is_active,
-    mask_code,
-    normalize_code,
     plan_label,
     public_code,
     remaining_seconds,
-    subscription_end,
-    utcnow,
 )
 
 router = APIRouter(prefix="/api/subscriptions", tags=["subscriptions"])
@@ -104,16 +94,15 @@ async def get_subscription_history(
 async def activate_subscription_code(
     payload: SubscriptionActivateRequest,
     request: Request,
-    background_tasks: BackgroundTasks,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     """
     Погашает код активации и продлевает подписку.
 
-    Одноразовость обеспечивается блокировкой строки кода: два параллельных
-    запроса не смогут погасить один и тот же код. Продление идёт от конца
-    текущей подписки, если она ещё активна.
+    Сама логика вынесена в `activate_subscription`: её же использует
+    Telegram-бот, у которого собственные аккаунты. Здесь остаются только
+    HTTP-лимиты и преобразование ошибок в статусы.
     """
     # Защита от перебора: лимит на пользователя и отдельный, более мягкий —
     # на IP (у одного человека может быть несколько аккаунтов за NAT).
@@ -137,76 +126,22 @@ async def activate_subscription_code(
         ],
     )
 
-    code_hash = hash_code(payload.code)
-
-    result = await db.execute(
-        select(SubscriptionCode)
-        .where(SubscriptionCode.code == code_hash)
-        .with_for_update()
-    )
-    subscription_code = result.scalar_one_or_none()
-
-    if subscription_code is None:
-        # Совместимость с кодами, созданными до перехода на хеши. Обычно
-        # init_db уже выполнил backfill, но запасной путь защищает от
-        # незавершённой миграции. Найденный plaintext сразу мигрируем.
-        legacy_code = normalize_code(payload.code)
-        result = await db.execute(
-            select(SubscriptionCode)
-            .where(SubscriptionCode.code == legacy_code)
-            .with_for_update()
-        )
-        subscription_code = result.scalar_one_or_none()
-        if subscription_code is not None:
-            subscription_code.code_masked = mask_code(legacy_code)
-            subscription_code.code = code_hash
-
-    if subscription_code is None:
+    try:
+        result = await activate_subscription(db, current_user, payload.code)
+    except CodeNotFound:
+        await db.rollback()
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Код не найден. Проверьте раскладку и дефисы.",
         )
-    if subscription_code.activated_at is not None:
+    except CodeAlreadyActivated:
+        await db.rollback()
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Этот код уже был активирован",
         )
 
-    # Блокируем пользователя, чтобы два разных кода не перезаписали друг друга.
-    await db.execute(
-        select(User.id).where(User.id == current_user.id).with_for_update()
-    )
-
-    now = utcnow()
-    previous_until = current_user.subscription_until
-    new_until = subscription_end(
-        previous_until,
-        subscription_code.duration_seconds,
-        now=now,
-    )
-    event_kind = "extension" if is_active(previous_until, now=now) else "activation"
-
-    current_user.subscription_until = new_until
-    subscription_code.activated_at = now
-    subscription_code.activated_by_user_id = current_user.id
-    # Чек пишется в той же транзакции: история не расходится с состоянием.
-    db.add(
-        SubscriptionEvent(
-            user_id=current_user.id,
-            code_id=subscription_code.id,
-            code=public_code(subscription_code.code_masked or payload.code),
-            batch=subscription_code.batch,
-            plan=subscription_code.plan,
-            duration_seconds=subscription_code.duration_seconds,
-            kind=event_kind,
-            previous_until=previous_until,
-            new_until=new_until,
-        )
-    )
-
-    # Первая платная активация приглашённого запускает реферальный бонус.
-    # Начисление идёт в той же транзакции, чтобы подписка и история совпадали.
-    reward = await reward_referral_on_activation(db, current_user, now=now)
+    reward = result.reward
     referral_message = None
     if reward.referred_seconds > 0:
         if reward.referrer_seconds > 0:
@@ -223,26 +158,10 @@ async def activate_subscription_code(
     await db.commit()
     await db.refresh(current_user)
 
-    # Уведомления шлём после коммита и не в запросной транзакции: сбой
-    # Telegram не должен откатывать активацию или задерживать ответ.
-    if (
-        reward.referral_id is not None
-        and reward.referrer_id is not None
-        and (reward.referred_seconds > 0 or reward.referrer_seconds > 0)
-    ):
-        background_tasks.add_task(
-            notify_referral_bonus,
-            reward.referral_id,
-            reward.referrer_id,
-            current_user.id,
-            reward.referred_seconds,
-            reward.referrer_seconds,
-        )
-
     return SubscriptionActivateResponse(
-        message=f"Подписка активирована: {plan_label(subscription_code.plan)}",
-        activated_plan=subscription_code.plan,
-        activated_plan_label=plan_label(subscription_code.plan),
+        message=f"Подписка активирована: {plan_label(result.plan)}",
+        activated_plan=result.plan,
+        activated_plan_label=plan_label(result.plan),
         subscription_until=current_user.subscription_until,
         remaining_seconds=remaining_seconds(current_user.subscription_until),
         active=is_active(current_user.subscription_until),

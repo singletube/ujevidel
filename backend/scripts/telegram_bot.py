@@ -7,16 +7,18 @@ Telegram-бот «УжеВидел».
     python -m scripts.telegram_bot
 
 Бот работает через Bot API по long polling (`getUpdates`), поэтому ему не
-нужен публичный HTTPS и вебхуки. Он использует ту же БД и ML-модель, что и
-API. Если `TELEGRAM_BOT_TOKEN` не задан, скрипт завершается с кодом 1.
+нужен публичный HTTPS и вебхуки. Он использует ту же PostgreSQL и ML-модель,
+что и API, но аккаунты у бота собственные: каждый чат — отдельный
+пользователь со своими оценками, вкусом и подпиской. Привязки к сайту нет.
 
 Команды:
-    /start <token> — привязка аккаунта по одноразовой ссылке из профиля;
+    /start — краткое знакомство;
     /recommend [вайб] — персональные рекомендации (нужна подписка);
-    /random — случайный непросмотренный фильм (бесплатно);
-    /status — подписка и привязка;
-    /help — справка;
-    /unlink — отвязать Telegram.
+    /random — случайный неоценённый фильм (бесплатно);
+    /rate 8 Название — поставить оценку 1–10;
+    /status — оценки и подписка;
+    /subscribe КОД — активировать код подписки;
+    /help — справка.
 """
 
 from __future__ import annotations
@@ -25,24 +27,26 @@ import asyncio
 import html
 import logging
 import sys
-from contextlib import suppress
-from datetime import timedelta, timezone
+from datetime import timezone
 
 import httpx
+from fastapi import HTTPException
 from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.database import AsyncSessionLocal, init_db
 from app.models import Movie, User, UserRating
-from app.notifications import notify_subscription_expiry
-from app.subscriptions import is_active, remaining_seconds, utcnow
-from app.telegram import (
-    bot_configured,
-    bot_username,
-    consume_link_token,
-    find_user_by_telegram_id,
-    unlink_user,
+from app.rate_limit import AttemptLimit, enforce_attempt_limits
+from app.search_utils import fuzzy_search_movies
+from app.subscription_activation import (
+    CodeAlreadyActivated,
+    CodeNotFound,
+    activate_subscription,
 )
+from app.subscriptions import is_active, remaining_seconds
+from app.telegram import bot_configured, bot_username
+from app.telegram_accounts import get_or_create_account
 from app.telegram_api import (
     TelegramAPI,
     TelegramAPIError,
@@ -55,33 +59,33 @@ logger = logging.getLogger("ujevidel.telegram")
 POLL_TIMEOUT = 30
 MAX_MESSAGE_LEN = 4000
 RECOMMEND_LIMIT = 5
-# Раз в час проверяем, кому скоро продлевать подписку. Окно — 3 дня.
-EXPIRY_CHECK_INTERVAL = 3600
-EXPIRY_WINDOW = timedelta(days=3)
 
 
 def _redact(text: str) -> str:
     """Убирает токен бота из сообщений об ошибках и логов."""
     return redact_telegram_error(text)
 
+
 COMMANDS = [
-    {"command": "recommend", "description": "Подобрать фильмы по вкусу"},
-    {"command": "random", "description": "Случайный фильм из базы"},
-    {"command": "status", "description": "Подписка и привязка"},
+    {"command": "random", "description": "Случайный фильм"},
+    {"command": "recommend", "description": "Подборка по вкусу (подписка)"},
+    {"command": "rate", "description": "Оценить: /rate 8 Название"},
+    {"command": "status", "description": "Оценки и подписка"},
+    {"command": "subscribe", "description": "Активировать код подписки"},
     {"command": "help", "description": "Справка"},
-    {"command": "unlink", "description": "Отвязать Telegram"},
 ]
 
 HELP_TEXT = (
     "<b>Что умеет бот</b>\n\n"
-    "/recommend [вайб] — персональные рекомендации. Можно добавить настроение: "
-    "<code>/recommend мрачный осенний</code>. Нужна активная подписка.\n"
-    "/random — случайный непросмотренный фильм, бесплатно.\n"
-    "/status — подписка, привязка и уведомления.\n"
-    "/unlink — отвязать Telegram.\n\n"
-    "Привязка: откройте профиль на сайте и нажмите «Привязать Telegram».\n"
-    "Уведомления о мэтче в паре, бонусе за друга и скором конце подписки "
-    "включаются в профиле."
+    "/random — случайный фильм, который вы ещё не оценивали. Бесплатно.\n"
+    "/rate 8 Название — поставить оценку от 1 до 10.\n"
+    "/recommend [вайб] — персональная подборка. Можно добавить настроение: "
+    "<code>/recommend мрачный осенний</code>. Нужна подписка.\n"
+    "/status — сколько оценок и что с подпиской.\n"
+    "/subscribe UJ-XXXX-XXXX-XXXX — активировать код подписки.\n"
+    "/help — эта справка.\n\n"
+    "У бота отдельный аккаунт: оценки, вкус и подписка хранятся здесь и не "
+    "связаны с сайтом. Чтобы подбор стал точным, оцените 5–10 фильмов."
 )
 
 
@@ -93,6 +97,30 @@ def _parse_command(text: str) -> tuple[str, str]:
     head, _, rest = text.partition(" ")
     command = head[1:].split("@", 1)[0].strip().lower()
     return command, rest.strip()
+
+
+def _parse_rate_args(args: str) -> tuple[float, str] | None:
+    """
+    `8 Матрица` → (8.0, "Матрица").
+
+    Принимает `8`, `8.5`, `8,5` и `8/10`. Оценка вне 1–10 или пустое
+    название считаются ошибкой ввода.
+    """
+    score_raw, _, title = (args or "").strip().partition(" ")
+    title = title.strip()
+    if not title:
+        return None
+
+    score_text = score_raw.replace(",", ".")
+    if score_text.endswith("/10"):
+        score_text = score_text[:-3]
+    try:
+        score = float(score_text)
+    except ValueError:
+        return None
+    if not 1.0 <= score <= 10.0:
+        return None
+    return score, title
 
 
 def _format_remaining(seconds: int) -> str:
@@ -116,13 +144,21 @@ def _format_subscription(user: User) -> str:
         left = _format_remaining(remaining_seconds(user.subscription_until))
         return f"Подписка активна до <b>{until}</b> (осталось {left})."
     return (
-        "Подписка не активна. Введите код активации в профиле на сайте — "
-        "после этого /recommend заработает."
+        "Подписка не активна. /recommend работает по коду активации: "
+        "<code>/subscribe UJ-XXXX-XXXX-XXXX</code>."
     )
 
 
-def _format_movie(movie: Movie, index: int | None = None, reasons: list[str] | None = None) -> str:
-    title = html.escape(movie.title_ru or movie.title_orig or "Без названия")
+def _movie_title(movie: Movie) -> str:
+    return movie.title_ru or movie.title_orig or "Без названия"
+
+
+def _format_movie(
+    movie: Movie,
+    index: int | None = None,
+    reasons: list[str] | None = None,
+) -> str:
+    title = html.escape(_movie_title(movie))
     prefix = f"{index}. " if index is not None else ""
     lines = [f"<b>{prefix}{title}</b> ({movie.release_year})"]
 
@@ -180,126 +216,224 @@ async def _send(api: TelegramAPI, chat_id: int, text: str) -> None:
         await api.send_message(chat_id, chunk)
 
 
-async def _load_user(telegram_id: int) -> User | None:
-    async with AsyncSessionLocal() as db:
-        return await find_user_by_telegram_id(db, telegram_id)
-
-
-def _not_linked_text() -> str:
+def _sender_name(sender: dict) -> tuple[str | None, str | None, str | None]:
     return (
-        "Telegram не привязан к аккаунту.\n\n"
-        "Откройте профиль на сайте и нажмите «Привязать Telegram», затем "
-        "перейдите по ссылке. Ссылка одноразовая и живёт "
-        f"{settings.telegram_link_ttl_minutes} минут."
+        sender.get("username"),
+        sender.get("first_name"),
+        sender.get("last_name"),
     )
 
 
-async def _handle_start(api: TelegramAPI, chat_id: int, args: str, telegram_id: int, username: str | None) -> None:
-    if not args:
-        user = await _load_user(telegram_id)
-        if user is None:
-            await _send(
-                api,
-                chat_id,
-                "Привет! Это бот «УжеВидел».\n\n"
-                "Я подбираю фильмы по вашему вкусу и показываю статус подписки.\n\n"
-                + _not_linked_text()
-                + "\n\n/help — список команд.",
-            )
-            return
-        await _send(
-            api,
-            chat_id,
-            f"Привет, <b>{html.escape(user.display_name)}</b>!\n"
-            f"Аккаунт: @{html.escape(user.username)}\n"
-            f"{_format_subscription(user)}\n\n"
-            "Попробуйте /recommend или /random.",
-        )
-        return
-
+async def _ensure_account(telegram_id: int, sender: dict) -> User:
+    username, first_name, last_name = _sender_name(sender)
     async with AsyncSessionLocal() as db:
-        result = await consume_link_token(db, args, telegram_id, username)
+        return await get_or_create_account(
+            db,
+            telegram_id,
+            username=username,
+            first_name=first_name,
+            last_name=last_name,
+        )
 
-    if result.status == "linked" and result.user is not None:
-        await _send(
-            api,
-            chat_id,
-            "Готово! Telegram привязан к аккаунту "
-            f"<b>@{html.escape(result.user.username)}</b>.\n"
-            f"{_format_subscription(result.user)}\n\n"
-            "Попробуйте /recommend.",
-        )
-    elif result.status == "already_linked" and result.user is not None:
-        await _send(
-            api,
-            chat_id,
-            f"Telegram уже привязан к аккаунту <b>@{html.escape(result.user.username)}</b>.",
-        )
-    elif result.status == "expired":
-        await _send(
-            api,
-            chat_id,
-            "Ссылка привязки истекла. Сгенерируйте новую в профиле на сайте.",
-        )
-    elif result.status == "used":
-        await _send(
-            api,
-            chat_id,
-            "Эта ссылка уже использована. Сгенерируйте новую в профиле на сайте.",
-        )
-    elif result.status == "conflict":
-        await _send(
-            api,
-            chat_id,
-            "Этот Telegram уже привязан к другому аккаунту. "
-            "Сначала отвяжите его в профиле того аккаунта.",
-        )
-    else:
-        await _send(
-            api,
-            chat_id,
-            "Ссылка недействительна. Сгенерируйте новую в профиле на сайте.",
-        )
+
+async def _ratings_count(db: AsyncSession, user_id: int) -> int:
+    count = await db.scalar(
+        select(func.count())
+        .select_from(UserRating)
+        .where(UserRating.user_id == user_id)
+    )
+    return int(count or 0)
+
+
+def _not_subscribed_text() -> str:
+    return (
+        "Персональный подбор доступен по активной подписке.\n\n"
+        "Активируйте код: <code>/subscribe UJ-XXXX-XXXX-XXXX</code>. "
+        "Код выдаёт администратор сервиса."
+    )
+
+
+async def _handle_start(
+    api: TelegramAPI,
+    chat_id: int,
+    telegram_id: int,
+    sender: dict,
+) -> None:
+    user = await _ensure_account(telegram_id, sender)
+    async with AsyncSessionLocal() as db:
+        ratings = await _ratings_count(db, user.id)
+
+    hint = (
+        "Начните с /random — я покажу фильм, который вы ещё не оценивали."
+        if ratings == 0
+        else "Продолжайте оценивать — и /recommend станет точнее."
+    )
+    await _send(
+        api,
+        chat_id,
+        f"Привет, <b>{html.escape(user.display_name)}</b>! "
+        "Это «УжеВидел» — личный подбор фильмов.\n\n"
+        "У вас здесь отдельный аккаунт: оценки, вкус и подписка хранятся в "
+        "боте и не связаны с сайтом.\n\n"
+        f"Оценок: <b>{ratings}</b>. {hint}\n\n"
+        "/help — все команды.",
+    )
 
 
 async def _handle_status(api: TelegramAPI, chat_id: int, telegram_id: int) -> None:
-    user = await _load_user(telegram_id)
-    if user is None:
-        await _send(api, chat_id, _not_linked_text())
-        return
+    async with AsyncSessionLocal() as db:
+        user = await get_or_create_account(db, telegram_id)
+        ratings = await _ratings_count(db, user.id)
+        name = user.display_name
+        username = user.telegram_username
+
+    account = html.escape(name)
+    if username:
+        account += f" (@{html.escape(username)})"
+    await _send(
+        api,
+        chat_id,
+        "<b>Ваш аккаунт в боте</b>\n\n"
+        f"Имя: {account}\n"
+        f"Оценок: <b>{ratings}</b>\n"
+        f"{_format_subscription(user)}",
+    )
+
+
+async def _handle_random(
+    api: TelegramAPI,
+    chat_id: int,
+    telegram_id: int,
+    sender: dict,
+) -> None:
+    user = await _ensure_account(telegram_id, sender)
 
     async with AsyncSessionLocal() as db:
-        ratings = await db.scalar(
-            select(func.count())
-            .select_from(UserRating)
-            .where(UserRating.user_id == user.id)
+        rated = select(UserRating.movie_id).where(UserRating.user_id == user.id)
+        movie = (
+            await db.execute(
+                select(Movie)
+                .where(Movie.id.notin_(rated))
+                .order_by(func.random())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+
+    if movie is None:
+        await _send(
+            api,
+            chat_id,
+            "В базе не осталось фильмов, которые вы ещё не оценивали. "
+            "Загляните в /recommend — там подборка по вкусу.",
         )
+        return
 
     await _send(
         api,
         chat_id,
-        f"Аккаунт: <b>@{html.escape(user.username)}</b>\n"
-        f"Оценок в профиле: {int(ratings or 0)}\n"
-        f"{_format_subscription(user)}\n"
-        "Уведомления: "
-        f"{'включены' if user.telegram_notifications else 'выключены'} "
-        "(переключаются в профиле на сайте).",
+        "Случайный фильм на вечер:\n\n"
+        + _format_movie(movie)
+        + f"\n\nОценить: <code>/rate 8 {html.escape(_movie_title(movie))}</code>",
     )
 
 
-async def _handle_recommend(api: TelegramAPI, chat_id: int, telegram_id: int, vibe: str) -> None:
-    user = await _load_user(telegram_id)
-    if user is None:
-        await _send(api, chat_id, _not_linked_text())
-        return
+async def _save_rating(
+    db: AsyncSession,
+    user: User,
+    score: float,
+    title: str,
+) -> str:
+    """
+    Ищет фильм по названию и сохраняет оценку.
 
-    if not is_active(user.subscription_until):
+    Возвращает готовый текст ответа, чтобы команду можно было тестировать
+    без Telegram. Коммит делает сама: это одна атомарная операция.
+    """
+    matches = await fuzzy_search_movies(db, title, limit=5)
+    if not matches:
+        return (
+            f"Не нашёл фильм «{html.escape(title)}» в базе.\n\n"
+            "Попробуйте другое название или проверьте раскладку."
+        )
+
+    movie = matches[0]
+    rating = (
+        await db.execute(
+            select(UserRating).where(
+                UserRating.user_id == user.id,
+                UserRating.movie_id == movie.id,
+            )
+        )
+    ).scalar_one_or_none()
+
+    verdict = "like" if score >= 6.5 else "dislike"
+    if rating is None:
+        rating = UserRating(
+            user_id=user.id,
+            movie_id=movie.id,
+            status="watched",
+            quick_verdict=verdict,
+            score=score,
+            liked_criteria=[],
+            disliked_criteria=[],
+        )
+        db.add(rating)
+    else:
+        rating.status = "watched"
+        rating.quick_verdict = verdict
+        rating.score = score
+
+    await db.commit()
+    count = await _ratings_count(db, user.id)
+
+    text = (
+        "✅ <b>Оценка сохранена</b>\n\n"
+        f"<b>{html.escape(_movie_title(movie))}</b> ({movie.release_year}) — "
+        f"<b>{score:g}/10</b>\n"
+        f"Всего оценок: {count}"
+    )
+    if count < 5:
+        text += (
+            "\n\nОцените ещё несколько фильмов — /recommend станет точнее."
+        )
+    return text
+
+
+async def _handle_rate(
+    api: TelegramAPI,
+    chat_id: int,
+    telegram_id: int,
+    args: str,
+) -> None:
+    parsed = _parse_rate_args(args)
+    if parsed is None:
         await _send(
             api,
             chat_id,
-            "Персональный подбор доступен по активной подписке.\n\n"
-            "Введите код активации в профиле на сайте — и команда заработает.",
+            "Формат: <code>/rate 8 Название фильма</code>\n\n"
+            "Оценка — от 1 до 10, можно дробную: <code>/rate 8.5 Матрица</code>.",
         )
+        return
+
+    score, title = parsed
+    async with AsyncSessionLocal() as db:
+        user = await get_or_create_account(db, telegram_id)
+        text = await _save_rating(db, user, score, title)
+    await _send(api, chat_id, text)
+
+
+async def _handle_recommend(
+    api: TelegramAPI,
+    chat_id: int,
+    telegram_id: int,
+    vibe: str,
+) -> None:
+    async with AsyncSessionLocal() as db:
+        user = await get_or_create_account(db, telegram_id)
+        ratings = await _ratings_count(db, user.id)
+
+    if not is_active(user.subscription_until):
+        await _send(api, chat_id, _not_subscribed_text())
         return
 
     await _send(api, chat_id, "Подбираю фильмы…")
@@ -315,17 +449,13 @@ async def _handle_recommend(api: TelegramAPI, chat_id: int, telegram_id: int, vi
             vibe_query=vibe,
             limit=RECOMMEND_LIMIT,
         )
-        ratings = await db.scalar(
-            select(func.count())
-            .select_from(UserRating)
-            .where(UserRating.user_id == user.id)
-        )
 
     if not items:
         await _send(
             api,
             chat_id,
-            "Пока не удалось подобрать фильмы. Попробуйте позже или добавьте оценки на сайте.",
+            "Пока не удалось подобрать фильмы. Попробуйте позже или оцените "
+            "ещё несколько лент командой /rate.",
         )
         return
 
@@ -333,59 +463,90 @@ async def _handle_recommend(api: TelegramAPI, chat_id: int, telegram_id: int, vi
     if vibe:
         title += f" по вайбу «{html.escape(vibe)}»"
     text = f"<b>{title}</b>\n\n" + _format_recommendations(items)
-    if int(ratings or 0) < 5:
+    text += (
+        "\n\n<i>Оценить: /rate 8 Название фильма. "
+        "Чем больше оценок, тем точнее подбор.</i>"
+    )
+    if ratings < 5:
         text += (
-            "\n\n<i>Чем больше оценок на сайте, тем точнее подбор. "
-            "Сейчас их немного.</i>"
+            "\n\n<i>Сейчас оценок мало, поэтому подборка осторожная.</i>"
         )
     await _send(api, chat_id, text)
 
 
-async def _handle_random(api: TelegramAPI, chat_id: int, telegram_id: int) -> None:
-    user = await _load_user(telegram_id)
-    if user is None:
-        await _send(api, chat_id, _not_linked_text())
-        return
-
-    async with AsyncSessionLocal() as db:
-        watched = select(UserRating.movie_id).where(
-            UserRating.user_id == user.id,
-            UserRating.status == "watched",
+async def _handle_subscribe(
+    api: TelegramAPI,
+    chat_id: int,
+    telegram_id: int,
+    args: str,
+) -> None:
+    code = args.strip()
+    if not code:
+        await _send(
+            api,
+            chat_id,
+            "Введите код активации: <code>/subscribe UJ-XXXX-XXXX-XXXX</code>",
         )
-        movie = (
-            await db.execute(
-                select(Movie)
-                .where(Movie.id.notin_(watched))
-                .order_by(func.random())
-                .limit(1)
-            )
-        ).scalar_one_or_none()
-
-    if movie is None:
-        await _send(api, chat_id, "В базе не осталось непросмотренных фильмов.")
-        return
-
-    await _send(api, chat_id, "Случайный фильм на вечер:\n\n" + _format_movie(movie))
-
-
-async def _handle_unlink(api: TelegramAPI, chat_id: int, telegram_id: int) -> None:
-    user = await _load_user(telegram_id)
-    if user is None:
-        await _send(api, chat_id, "Telegram и так не привязан.")
         return
 
     async with AsyncSessionLocal() as db:
-        # Перечитываем в этой сессии, чтобы не привязывать объект к чужой.
-        fresh = await find_user_by_telegram_id(db, telegram_id)
-        if fresh is None:
-            await _send(api, chat_id, "Telegram и так не привязан.")
+        try:
+            # Тот же DB-backed лимит, что и на сайте, но ключ — Telegram-аккаунт.
+            await enforce_attempt_limits(
+                db,
+                [
+                    AttemptLimit(
+                        "subscription-telegram",
+                        str(telegram_id),
+                        settings.subscription_code_attempts,
+                        settings.subscription_code_window_seconds,
+                    )
+                ],
+            )
+        except HTTPException as exc:
+            await _send(api, chat_id, str(exc.detail))
             return
-        await unlink_user(db, fresh)
+
+        user = await get_or_create_account(db, telegram_id)
+        try:
+            await activate_subscription(db, user, code)
+            await db.commit()
+        except CodeNotFound:
+            await db.rollback()
+            await _send(
+                api,
+                chat_id,
+                "Код не найден. Проверьте раскладку и дефисы: "
+                "<code>UJ-XXXX-XXXX-XXXX</code>.",
+            )
+            return
+        except CodeAlreadyActivated:
+            await db.rollback()
+            await _send(
+                api,
+                chat_id,
+                "Этот код уже был активирован. Каждый код одноразовый.",
+            )
+            return
+        except Exception:
+            await db.rollback()
+            raise
+
+        await db.refresh(user)
+        until = user.subscription_until
+        until_text = (
+            until.astimezone(timezone.utc).strftime("%d.%m.%Y %H:%M UTC")
+            if until is not None
+            else "—"
+        )
+        left = _format_remaining(remaining_seconds(until))
 
     await _send(
         api,
         chat_id,
-        "Telegram отвязан. Чтобы снова пользоваться ботом, привяжите аккаунт в профиле на сайте.",
+        "✅ <b>Подписка активирована</b>\n\n"
+        f"Действует до <b>{until_text}</b> (осталось {left}).\n\n"
+        "Теперь доступна команда /recommend.",
     )
 
 
@@ -400,23 +561,36 @@ async def _handle_update(api: TelegramAPI, update: dict) -> None:
     if not isinstance(chat_id, int) or not isinstance(telegram_id, int):
         return
 
+    # Любое сообщение создаёт аккаунт: отдельная регистрация не нужна.
+    try:
+        await _ensure_account(telegram_id, sender)
+    except Exception:
+        logger.exception("Не удалось создать аккаунт для %s", telegram_id)
+        await _send(
+            api,
+            chat_id,
+            "Не удалось создать аккаунт. Попробуйте ещё раз позже.",
+        )
+        return
+
     text = message.get("text") or ""
-    username = sender.get("username")
     command, args = _parse_command(text)
 
     try:
         if command == "start":
-            await _handle_start(api, chat_id, args, telegram_id, username)
+            await _handle_start(api, chat_id, telegram_id, sender)
         elif command == "help":
             await _send(api, chat_id, HELP_TEXT)
         elif command == "status":
             await _handle_status(api, chat_id, telegram_id)
+        elif command == "random":
+            await _handle_random(api, chat_id, telegram_id, sender)
+        elif command == "rate":
+            await _handle_rate(api, chat_id, telegram_id, args)
         elif command == "recommend":
             await _handle_recommend(api, chat_id, telegram_id, args)
-        elif command == "random":
-            await _handle_random(api, chat_id, telegram_id)
-        elif command == "unlink":
-            await _handle_unlink(api, chat_id, telegram_id)
+        elif command == "subscribe":
+            await _handle_subscribe(api, chat_id, telegram_id, args)
         elif command:
             await _send(
                 api,
@@ -427,7 +601,8 @@ async def _handle_update(api: TelegramAPI, update: dict) -> None:
             await _send(
                 api,
                 chat_id,
-                "Я понимаю команды. Нажмите /help или попробуйте /recommend.",
+                "Я понимаю команды. Попробуйте /random или "
+                "<code>/rate 8 Название</code>. /help — всё остальное.",
             )
     except Exception as exc:
         # Пользователь не должен оставаться без ответа из-за сбоя модели/БД.
@@ -448,46 +623,6 @@ async def _handle_update(api: TelegramAPI, update: dict) -> None:
             logger.exception("Не удалось отправить сообщение об ошибке")
 
 
-async def _notify_expiring_subscriptions() -> int:
-    """
-    Находит подписки, которым осталось не больше трёх дней, и шлёт напоминание.
-
-    Повторные запуски безопасны: `notify_subscription_expiry` использует
-    dedupe-ключ по пользователю и дате окончания. Если человек продлит
-    подписку, у нового периода будет свой ключ.
-    """
-    now = utcnow()
-    async with AsyncSessionLocal() as db:
-        users = (
-            await db.execute(
-                select(User).where(
-                    User.telegram_id.is_not(None),
-                    User.telegram_notifications.is_(True),
-                    User.subscription_until.is_not(None),
-                    User.subscription_until > now,
-                    User.subscription_until <= now + EXPIRY_WINDOW,
-                )
-            )
-        ).scalars().all()
-
-    for user in users:
-        if user.subscription_until is not None:
-            await notify_subscription_expiry(user, user.subscription_until)
-    return len(users)
-
-
-async def _expiry_loop() -> None:
-    """Фоновая задача polling-процесса: раз в час проверяет окончание подписок."""
-    while True:
-        try:
-            count = await _notify_expiring_subscriptions()
-            if count:
-                logger.info("Проверено подписок в окне 3 дней: %s", count)
-        except Exception:  # pragma: no cover - защита фоновой задачи
-            logger.exception("Ошибка проверки окончания подписок")
-        await asyncio.sleep(EXPIRY_CHECK_INTERVAL)
-
-
 async def run_bot() -> int:
     if not settings.telegram_bot_token.strip():
         print(
@@ -497,7 +632,7 @@ async def run_bot() -> int:
         return 1
     if not bot_configured():
         print(
-            "Задайте TELEGRAM_BOT_USERNAME (без @), чтобы строить deep-link.",
+            "TELEGRAM_BOT_TOKEN не задан — бот выключен.",
             file=sys.stderr,
         )
         return 1
@@ -520,7 +655,6 @@ async def run_bot() -> int:
         connect_timeout=10,
         poll_timeout=POLL_TIMEOUT,
     )
-    expiry_task = asyncio.create_task(_expiry_loop())
     try:
         try:
             await api.delete_webhook()
@@ -528,7 +662,10 @@ async def run_bot() -> int:
         except (httpx.HTTPError, TelegramAPIError) as exc:
             logger.warning("Не удалось подготовить бота: %s", _redact(str(exc)))
 
-        logger.info("Бот @%s запущен (long polling)", bot_username())
+        logger.info(
+            "Бот @%s запущен (long polling)",
+            bot_username() or "без username",
+        )
         offset = 0
         while True:
             try:
@@ -546,9 +683,6 @@ async def run_bot() -> int:
                 except Exception:  # pragma: no cover - защита polling-цикла
                     logger.exception("Ошибка обработки update %s", update_id)
     finally:
-        expiry_task.cancel()
-        with suppress(asyncio.CancelledError):
-            await expiry_task
         await api.close()
 
 

@@ -83,8 +83,6 @@ class UserPublic(BaseModel):
     email: str
     display_name: str
     avatar_color: str
-    telegram_id: int | None = None
-    telegram_username: str | None = None
     referral_code: str | None = None
     subscription_until: datetime | None = None
     subscription_active: bool = False
@@ -230,27 +228,6 @@ class HistoryImportResultOut(BaseModel):
     not_found: list[HistoryImportMissOut]
     errors: list[str]
     preview: list[HistoryImportPreviewItemOut]
-
-
-# --- Telegram ---
-class TelegramStatusOut(BaseModel):
-    configured: bool
-    linked: bool
-    telegram_id: int | None = None
-    telegram_username: str | None = None
-    # Явное согласие на уведомления. Не зависит от факта привязки.
-    notifications_enabled: bool = False
-
-
-class TelegramSettingsRequest(BaseModel):
-    notifications_enabled: bool
-
-
-class TelegramLinkOut(BaseModel):
-    deep_link: str
-    token: str
-    expires_at: datetime
-    bot_username: str
 
 
 # --- Admin ---

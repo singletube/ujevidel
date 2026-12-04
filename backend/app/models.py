@@ -33,15 +33,10 @@ class User(Base):
     display_name: Mapped[str] = mapped_column(String(120), nullable=False)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     avatar_color: Mapped[str] = mapped_column(String(20), default="#6366f1", nullable=False)
-    # Связка с Telegram-ботом. telegram_id — числовой id чата, username —
-    # человекочитаемый @ник для профиля (может отсутствовать).
+    # Аккаунт Telegram-бота. У бота собственные пользователи: telegram_id —
+    # единственный идентификатор чата, с сайтом он не связан.
     telegram_id: Mapped[int | None] = mapped_column(BigInteger, unique=True, nullable=True)
     telegram_username: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    # Пользователь явно включает уведомления в профиле. По умолчанию выключены:
-    # привязка Telegram ещё не означает согласие на сообщения.
-    telegram_notifications: Mapped[bool] = mapped_column(
-        Boolean, default=False, nullable=False
-    )
     # Личный реферальный код. Не секрет: им делятся в ссылке ?ref=CODE.
     referral_code: Mapped[str | None] = mapped_column(
         String(24), unique=True, index=True, nullable=True
@@ -458,64 +453,4 @@ class SubscriptionAttempt(Base):
     key: Mapped[str] = mapped_column(String(128), nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, nullable=False
-    )
-
-
-class TelegramLinkToken(Base):
-    """
-    Одноразовый токен привязки Telegram к аккаунту.
-
-    Сайт генерирует токен и отдаёт deep-link `t.me/<bot>?start=<token>`.
-    Бот обменивает токен на `users.telegram_id`. В БД хранится только
-    SHA-256 от токена: утечка дампа не даёт привязать чужой Telegram.
-    """
-
-    __tablename__ = "telegram_link_tokens"
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    token_hash: Mapped[str] = mapped_column(
-        String(64), unique=True, index=True, nullable=False
-    )
-    user_id: Mapped[int] = mapped_column(
-        ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
-    )
-    expires_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False
-    )
-    used_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, nullable=False
-    )
-
-
-class NotificationLog(Base):
-    """
-    Журнал отправленных Telegram-уведомлений.
-
-    `dedupe_key` уникален: повторный мэтч, повторная активация или рестарт
-    фоновой задачи не приведут к дублю сообщения. Запись создаётся до отправки
-    и удаляется при ошибке сети, поэтому неудачная попытка может повториться.
-    """
-
-    __tablename__ = "notification_logs"
-    __table_args__ = (
-        Index("ix_notification_logs_created_at", "created_at"),
-    )
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    user_id: Mapped[int] = mapped_column(
-        ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
-    )
-    # pair_joined | pair_match | referral_bonus | subscription_expiry
-    kind: Mapped[str] = mapped_column(String(32), nullable=False)
-    dedupe_key: Mapped[str] = mapped_column(
-        String(200), unique=True, index=True, nullable=False
-    )
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, nullable=False
-    )
-    sent_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
     )

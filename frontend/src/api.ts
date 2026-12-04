@@ -28,8 +28,6 @@ import type {
   TasteProfile,
   TeamPreview,
   TeamState,
-  TelegramLink,
-  TelegramStatus,
   User,
 } from './types'
 
@@ -357,20 +355,6 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ code }),
     }),
-
-  getTelegramStatus: () => request<TelegramStatus>('/api/telegram/status'),
-
-  createTelegramLink: () =>
-    request<TelegramLink>('/api/telegram/link', { method: 'POST' }),
-
-  updateTelegramSettings: (notificationsEnabled: boolean) =>
-    request<TelegramStatus>('/api/telegram/settings', {
-      method: 'PATCH',
-      body: JSON.stringify({ notifications_enabled: notificationsEnabled }),
-    }),
-
-  unlinkTelegram: () =>
-    request<TelegramStatus>('/api/telegram/link', { method: 'DELETE' }),
 
   adminLogin: (secret: string) =>
     request<AdminLoginResponse>('/api/admin/login', {

@@ -4,8 +4,6 @@ export interface User {
   email: string
   display_name: string
   avatar_color: string
-  telegram_id?: number | null
-  telegram_username?: string | null
   referral_code?: string | null
   subscription_until?: string | null
   subscription_active?: boolean
@@ -132,21 +130,6 @@ export interface HistoryImportResult {
   not_found: HistoryImportMiss[]
   errors: string[]
   preview: HistoryImportPreviewItem[]
-}
-
-export interface TelegramStatus {
-  configured: boolean
-  linked: boolean
-  telegram_id?: number | null
-  telegram_username?: string | null
-  notifications_enabled: boolean
-}
-
-export interface TelegramLink {
-  deep_link: string
-  token: string
-  expires_at: string
-  bot_username: string
 }
 
 export interface AdminLoginResponse {

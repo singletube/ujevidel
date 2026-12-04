@@ -16,7 +16,6 @@ from app.routers import (
     referrals,
     subscriptions,
     teams,
-    telegram,
 )
 from ml.vibe_encoder import hf_vibe_active
 
@@ -58,7 +57,6 @@ app.include_router(pairs.router)
 app.include_router(subscriptions.router)
 app.include_router(referrals.router)
 app.include_router(admin.router)
-app.include_router(telegram.router)
 
 
 @app.get("/api/health")
