@@ -315,6 +315,46 @@ export interface GuestJoinResponse {
   team: TeamState
 }
 
+export interface PairMember {
+  user_id: number
+  username: string
+  display_name: string
+  avatar_color: string
+}
+
+export interface PairCandidate {
+  movie: Movie
+  team_score: number
+  min_user_score: number
+  mean_user_score: number
+  reasons: string[]
+  favorite_actor_hits: number
+  liked_by_user_ids: number[]
+  disliked_by_user_ids: number[]
+}
+
+export interface PairState {
+  id: number
+  code: string
+  name: string
+  created_by_user_id: number
+  vibe_prompt: string
+  allow_rewatch: boolean
+  status: 'waiting' | 'active' | 'matched'
+  matched_movie?: Movie | null
+  members: PairMember[]
+  candidates: PairCandidate[]
+}
+
+export interface PairPreview {
+  code: string
+  name: string
+  creator_display_name: string
+  member_count: number
+  status: 'waiting' | 'active' | 'matched'
+  vibe_prompt: string
+}
+
 export type CriteriaGroup =
   | 'Сюжет и смысл'
   | 'Визуал и звук'

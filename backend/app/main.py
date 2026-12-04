@@ -10,6 +10,7 @@ from app.routers import (
     admin,
     auth,
     movies,
+    pairs,
     recommendations,
     referrals,
     subscriptions,
@@ -51,6 +52,7 @@ app.include_router(movies.router)
 app.include_router(actors.router)
 app.include_router(recommendations.router)
 app.include_router(teams.router)
+app.include_router(pairs.router)
 app.include_router(subscriptions.router)
 app.include_router(referrals.router)
 app.include_router(admin.router)

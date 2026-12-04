@@ -1231,6 +1231,136 @@ async def test_team_guest_invite_flow():
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_pair_mode_flow():
+    from uuid import uuid4
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        suffix = uuid4().hex[:8]
+        t1, _ = await _register(
+            client, f"pair_a_{suffix}", f"pair_a_{suffix}@test.local", "Аня"
+        )
+        t2, _ = await _register(
+            client, f"pair_b_{suffix}", f"pair_b_{suffix}@test.local", "Борис"
+        )
+        t3, _ = await _register(
+            client, f"pair_c_{suffix}", f"pair_c_{suffix}@test.local", "Вера"
+        )
+        h1 = {"Authorization": f"Bearer {t1}"}
+        h2 = {"Authorization": f"Bearer {t2}"}
+        h3 = {"Authorization": f"Bearer {t3}"}
+
+        # 1. Создание пары: создатель сразу внутри, ждём второго.
+        created = await client.post(
+            "/api/pairs",
+            headers=h1,
+            json={"name": "Наши вечера", "vibe_prompt": "уютное кино", "allow_rewatch": False},
+        )
+        assert created.status_code == 201, created.text
+        state = created.json()
+        code = state["code"]
+        assert len(code) == 8
+        assert state["status"] == "waiting"
+        assert len(state["members"]) == 1
+        assert state["members"][0]["display_name"] == "Аня"
+        assert state["candidates"] == []
+
+        # 2. Личная пара видна через /me; публичный preview работает без токена.
+        mine = await client.get("/api/pairs/me", headers=h1)
+        assert mine.status_code == 200, mine.text
+        assert mine.json()["code"] == code
+
+        preview = await client.get(f"/api/pairs/{code}/preview")
+        assert preview.status_code == 200, preview.text
+        assert preview.json()["name"] == "Наши вечера"
+        assert preview.json()["member_count"] == 1
+        assert preview.json()["creator_display_name"] == "Аня"
+
+        # 3. Посторонний не видит состояние пары.
+        forbidden = await client.get(f"/api/pairs/{code}", headers=h3)
+        assert forbidden.status_code == 403
+
+        # 4. Пока партнёра нет, генерировать колоду нельзя.
+        too_early = await client.post(
+            f"/api/pairs/{code}/generate",
+            headers=h1,
+            json={"vibe_prompt": "", "allow_rewatch": False, "limit": 8},
+        )
+        assert too_early.status_code == 409
+
+        # 5. Второй участник входит, пара становится активной.
+        joined = await client.post(f"/api/pairs/{code}/join", headers=h2)
+        assert joined.status_code == 200, joined.text
+        assert joined.json()["status"] == "active"
+        assert len(joined.json()["members"]) == 2
+
+        mine2 = await client.get("/api/pairs/me", headers=h2)
+        assert mine2.status_code == 200
+        assert mine2.json()["code"] == code
+
+        # 6. Третьего не пускаем, повторное создание — тоже конфликт.
+        third = await client.post(f"/api/pairs/{code}/join", headers=h3)
+        assert third.status_code == 409
+        duplicate = await client.post(
+            "/api/pairs",
+            headers=h1,
+            json={"name": "Ещё одна", "vibe_prompt": "", "allow_rewatch": False},
+        )
+        assert duplicate.status_code == 409
+
+        # 7. Генерация колоды для двух вкусов.
+        generated = await client.post(
+            f"/api/pairs/{code}/generate",
+            headers=h1,
+            json={"vibe_prompt": "осенний детектив", "allow_rewatch": False, "limit": 8},
+        )
+        assert generated.status_code == 200, generated.text
+        candidates = generated.json()["candidates"]
+        assert len(candidates) >= 1
+        movie_id = candidates[0]["movie"]["id"]
+
+        # 8. Лайк одного — ещё не мэтч, лайк обоих — мэтч.
+        v1 = await client.post(
+            f"/api/pairs/{code}/vote",
+            headers=h1,
+            json={"movie_id": movie_id, "vote": "like"},
+        )
+        assert v1.status_code == 200, v1.text
+        assert v1.json()["status"] == "active"
+        v2 = await client.post(
+            f"/api/pairs/{code}/vote",
+            headers=h2,
+            json={"movie_id": movie_id, "vote": "like"},
+        )
+        assert v2.status_code == 200, v2.text
+        assert v2.json()["status"] == "matched"
+        assert v2.json()["matched_movie"]["id"] == movie_id
+
+        # 9. Выход второго возвращает пару в ожидание и чистит колоду.
+        left = await client.post(f"/api/pairs/{code}/leave", headers=h2)
+        assert left.status_code == 200, left.text
+        assert left.json() == {"status": "left", "dissolved": False}
+
+        after_leave = await client.get("/api/pairs/me", headers=h2)
+        assert after_leave.status_code == 200
+        assert after_leave.json() is None
+
+        remaining = await client.get(f"/api/pairs/{code}", headers=h1)
+        assert remaining.status_code == 200, remaining.text
+        assert remaining.json()["status"] == "waiting"
+        assert len(remaining.json()["members"]) == 1
+        assert remaining.json()["candidates"] == []
+        assert remaining.json()["matched_movie"] is None
+
+        # 10. Последний участник распускает пару полностью.
+        dissolved = await client.post(f"/api/pairs/{code}/leave", headers=h1)
+        assert dissolved.status_code == 200
+        assert dissolved.json() == {"status": "left", "dissolved": True}
+        gone = await client.get(f"/api/pairs/{code}", headers=h1)
+        assert gone.status_code == 404
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_subscription_code_activation_flow():
     from datetime import datetime, timezone
     from uuid import uuid4

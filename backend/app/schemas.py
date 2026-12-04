@@ -475,6 +475,67 @@ class TeamPreviewOut(BaseModel):
     vibe_prompt: str
 
 
+# --- Pairs ---
+class PairCreateRequest(BaseModel):
+    name: str = Field(default="Наша пара", min_length=2, max_length=120)
+    vibe_prompt: str = Field(default="", max_length=255)
+    allow_rewatch: bool = False
+
+
+class PairGenerateRequest(BaseModel):
+    vibe_prompt: str = Field(default="", max_length=255)
+    allow_rewatch: bool = False
+    limit: int = Field(default=10, ge=3, le=20)
+
+
+class PairVoteRequest(BaseModel):
+    movie_id: int
+    vote: Literal["like", "dislike"]
+
+
+class PairMemberOut(BaseModel):
+    user_id: int
+    username: str
+    display_name: str
+    avatar_color: str
+
+
+class PairCandidateOut(BaseModel):
+    movie: MovieOut
+    team_score: float
+    min_user_score: float
+    mean_user_score: float
+    reasons: list[str]
+    favorite_actor_hits: int = 0
+    liked_by_user_ids: list[int] = Field(default_factory=list)
+    disliked_by_user_ids: list[int] = Field(default_factory=list)
+
+
+class PairStateOut(BaseModel):
+    id: int
+    code: str
+    name: str
+    created_by_user_id: int
+    vibe_prompt: str
+    allow_rewatch: bool
+    # waiting | active | matched
+    status: str
+    matched_movie: MovieOut | None = None
+    members: list[PairMemberOut]
+    candidates: list[PairCandidateOut]
+
+
+class PairPreviewOut(BaseModel):
+    """Публичная информация о паре для экрана приглашения (без авторизации)."""
+
+    code: str
+    name: str
+    creator_display_name: str
+    member_count: int
+    status: str
+    vibe_prompt: str
+
+
 class GuestJoinRequest(BaseModel):
     display_name: str = Field(min_length=1, max_length=60)
 

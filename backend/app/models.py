@@ -226,6 +226,97 @@ class TeamVote(Base):
     team: Mapped["Team"] = relationship(back_populates="votes")
 
 
+class Pair(Base):
+    """
+    Постоянный режим «Пара» на двух человек.
+
+    В отличие от комнаты `Team`, пара не создаётся заново на каждый вечер:
+    у неё один код-приглашение, двое участников и общая колода кандидатов.
+    Подбор идёт тем же алгоритмом Least Misery, что и для тимы, но ровно
+    для двух вкусов — без размывания на большую компанию.
+    """
+
+    __tablename__ = "pairs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    code: Mapped[str] = mapped_column(String(12), unique=True, index=True, nullable=False)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    created_by_user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    vibe_prompt: Mapped[str] = mapped_column(String(255), default="", nullable=False)
+    allow_rewatch: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    # waiting — ждём второго участника; active — пара собрана; matched — общий фильм.
+    status: Mapped[str] = mapped_column(String(24), default="waiting", nullable=False)
+    matched_movie_id: Mapped[int | None] = mapped_column(
+        ForeignKey("movies.id", ondelete="SET NULL"), nullable=True
+    )
+    candidate_movie_ids: Mapped[list[int]] = mapped_column(
+        JSONB, default=list, nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+    members: Mapped[list["PairMember"]] = relationship(
+        back_populates="pair", cascade="all, delete-orphan"
+    )
+    votes: Mapped[list["PairVote"]] = relationship(
+        back_populates="pair", cascade="all, delete-orphan"
+    )
+
+
+class PairMember(Base):
+    __tablename__ = "pair_members"
+    __table_args__ = (
+        UniqueConstraint("pair_id", "user_id", name="uq_pair_member"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    pair_id: Mapped[int] = mapped_column(
+        ForeignKey("pairs.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    # У пользователя может быть только одна активная пара: уникальный индекс
+    # не даёт случайно оказаться сразу в двух.
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), unique=True, index=True, nullable=False
+    )
+    joined_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+
+    pair: Mapped["Pair"] = relationship(back_populates="members")
+    user: Mapped["User"] = relationship()
+
+
+class PairVote(Base):
+    __tablename__ = "pair_votes"
+    __table_args__ = (
+        UniqueConstraint("pair_id", "user_id", "movie_id", name="uq_pair_vote"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    pair_id: Mapped[int] = mapped_column(
+        ForeignKey("pairs.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    movie_id: Mapped[int] = mapped_column(
+        ForeignKey("movies.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    # like | dislike
+    vote: Mapped[str] = mapped_column(String(16), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+
+    pair: Mapped["Pair"] = relationship(back_populates="votes")
+
+
 class SubscriptionCode(Base):
     """
     Код активации подписки.

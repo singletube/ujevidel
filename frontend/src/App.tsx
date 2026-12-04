@@ -1,17 +1,18 @@
 import { useEffect, useState } from 'react'
-import { Compass, Film, Layers, User as UserIcon, Users } from 'lucide-react'
+import { Compass, Film, Heart, Layers, User as UserIcon, Users } from 'lucide-react'
 import { api, getToken, setToken } from './api'
 import { AuthScreen } from './components/AuthScreen'
 import { JoinTeamScreen } from './components/JoinTeamScreen'
 import { OnboardingCalibration } from './components/OnboardingCalibration'
 import { AdminPage } from './pages/AdminPage'
 import { DiscoverPage } from './pages/DiscoverPage'
+import { PairPage } from './pages/PairPage'
 import { ProfilePage } from './pages/ProfilePage'
 import { SwipeDeckPage } from './pages/SwipeDeckPage'
 import { TeamPage } from './pages/TeamPage'
 import type { User } from './types'
 
-type Tab = 'swipe' | 'discover' | 'team' | 'profile'
+type Tab = 'swipe' | 'discover' | 'team' | 'pair' | 'profile'
 
 function readInviteCode(): string | null {
   const raw = new URLSearchParams(window.location.search).get('join')
@@ -23,6 +24,23 @@ function clearJoinParam(): void {
   const url = new URL(window.location.href)
   if (!url.searchParams.has('join')) return
   url.searchParams.delete('join')
+  window.history.replaceState(
+    {},
+    '',
+    `${url.pathname}${url.search}${url.hash}`
+  )
+}
+
+function readPairCode(): string | null {
+  const raw = new URLSearchParams(window.location.search).get('pair')
+  const code = raw?.trim().toUpperCase()
+  return code || null
+}
+
+function clearPairParam(): void {
+  const url = new URL(window.location.href)
+  if (!url.searchParams.has('pair')) return
+  url.searchParams.delete('pair')
   window.history.replaceState(
     {},
     '',
@@ -58,6 +76,11 @@ export function App() {
     readInviteCode()
   )
   const [initialTeamCode, setInitialTeamCode] = useState<string | null>(null)
+  // Код пары из ссылки ?pair=CODE. Если пользователь ещё не вошёл, он
+  // сначала увидит экран входа, а после авторизации попадёт в пару.
+  const [pairInviteCode, setPairInviteCode] = useState<string | null>(() =>
+    readPairCode()
+  )
   // Гость пришёл по ссылке в комнату — не отвлекаем его калибровкой сразу.
   const [suppressOnboarding, setSuppressOnboarding] = useState(false)
   const [adminOpen, setAdminOpen] = useState(() => readAdminParam())
@@ -85,6 +108,13 @@ export function App() {
       .catch(() => setToken(null))
       .finally(() => setCheckingAuth(false))
   }, [])
+
+  // Ссылка-приглашение в пару открывает вкладку «Пара» после входа.
+  useEffect(() => {
+    if (user && pairInviteCode) {
+      setTab('pair')
+    }
+  }, [user, pairInviteCode])
 
   // Показываем калибровку тем, у кого ещё нет достаточной истории оценок.
   useEffect(() => {
@@ -186,6 +216,7 @@ export function App() {
     { id: 'swipe', label: 'Оценить', icon: Layers },
     { id: 'discover', label: 'Подобрать', icon: Compass },
     { id: 'team', label: 'Тима', icon: Users },
+    { id: 'pair', label: 'Пара', icon: Heart },
     { id: 'profile', label: 'Профиль', icon: UserIcon },
   ]
 
@@ -234,6 +265,16 @@ export function App() {
             onCodeConsumed={() => setInitialTeamCode(null)}
           />
         )}
+        {tab === 'pair' && (
+          <PairPage
+            currentUser={user}
+            initialCode={pairInviteCode}
+            onCodeConsumed={() => {
+              setPairInviteCode(null)
+              clearPairParam()
+            }}
+          />
+        )}
         {tab === 'profile' && (
           <ProfilePage
             user={user}
@@ -242,6 +283,8 @@ export function App() {
               setToken(null)
               setUser(null)
               setInitialTeamCode(null)
+              setPairInviteCode(null)
+              clearPairParam()
               setSuppressOnboarding(false)
               setTab('swipe')
             }}
@@ -251,7 +294,7 @@ export function App() {
 
       {/* Нижняя мобильная навигация для PWA */}
       <nav className="sm:hidden fixed bottom-0 inset-x-0 z-30 border-t border-zinc-800 bg-zinc-950/90 backdrop-blur-xl">
-        <div className="grid grid-cols-4 h-16">
+        <div className="grid grid-cols-5 h-16">
           {navItems.map((item) => {
             const Icon = item.icon
             const active = tab === item.id

@@ -14,6 +14,8 @@ import type {
   FavoriteActor,
   GuestJoinResponse,
   Movie,
+  PairPreview,
+  PairState,
   RateMovieResponse,
   RecommendationItem,
   ReferralApplyResponse,
@@ -277,6 +279,49 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+
+  createPair: (payload: { name: string; vibe_prompt: string; allow_rewatch: boolean }) =>
+    request<PairState>('/api/pairs', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  getMyPair: () => request<PairState | null>('/api/pairs/me'),
+
+  getPairPreview: (code: string) =>
+    request<PairPreview>(`/api/pairs/${encodeURIComponent(code)}/preview`),
+
+  joinPair: (code: string) =>
+    request<PairState>(`/api/pairs/${encodeURIComponent(code)}/join`, {
+      method: 'POST',
+    }),
+
+  getPair: (code: string) =>
+    request<PairState>(`/api/pairs/${encodeURIComponent(code)}`),
+
+  generatePairDeck: (
+    code: string,
+    payload: { vibe_prompt: string; allow_rewatch: boolean; limit?: number }
+  ) =>
+    request<PairState>(`/api/pairs/${encodeURIComponent(code)}/generate`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  votePairMovie: (
+    code: string,
+    payload: { movie_id: number; vote: 'like' | 'dislike' }
+  ) =>
+    request<PairState>(`/api/pairs/${encodeURIComponent(code)}/vote`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  leavePair: (code: string) =>
+    request<{ status: string; dissolved: boolean }>(
+      `/api/pairs/${encodeURIComponent(code)}/leave`,
+      { method: 'POST' }
+    ),
 
   getSubscriptionPlans: () => request<SubscriptionPlan[]>('/api/subscriptions/plans'),
 
