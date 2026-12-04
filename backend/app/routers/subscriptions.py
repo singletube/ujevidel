@@ -7,6 +7,7 @@ from app.config import settings
 from app.database import get_db
 from app.models import SubscriptionCode, SubscriptionEvent, User
 from app.rate_limit import AttemptLimit, enforce_attempt_limits
+from app.referrals import reward_referral_on_activation
 from app.schemas import (
     SubscriptionActivateRequest,
     SubscriptionActivateResponse,
@@ -192,6 +193,23 @@ async def activate_subscription_code(
             new_until=new_until,
         )
     )
+
+    # Первая платная активация приглашённого запускает реферальный бонус.
+    # Начисление идёт в той же транзакции, чтобы подписка и история совпадали.
+    reward = await reward_referral_on_activation(db, current_user, now=now)
+    referral_message = None
+    if reward.referred_seconds > 0:
+        if reward.referrer_seconds > 0:
+            referral_message = (
+                f"Вам и пригласившему начислено по {reward.referred_days} дн. "
+                "за первую активацию."
+            )
+        else:
+            referral_message = (
+                f"Вам начислено {reward.referred_days} дн. "
+                "Пригласивший достиг лимита наград."
+            )
+
     await db.commit()
     await db.refresh(current_user)
 
@@ -202,4 +220,7 @@ async def activate_subscription_code(
         subscription_until=current_user.subscription_until,
         remaining_seconds=remaining_seconds(current_user.subscription_until),
         active=is_active(current_user.subscription_until),
+        referral_bonus_seconds=reward.referred_seconds,
+        referral_bonus_days=reward.referred_days,
+        referral_message=referral_message,
     )

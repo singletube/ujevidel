@@ -7,12 +7,29 @@ interface AuthModalProps {
   onSuccess: (user: User) => void
 }
 
+function readReferralCode(): string {
+  const raw = new URLSearchParams(window.location.search).get('ref')
+  return raw?.trim().toUpperCase() ?? ''
+}
+
+function clearReferralParam(): void {
+  const url = new URL(window.location.href)
+  if (!url.searchParams.has('ref')) return
+  url.searchParams.delete('ref')
+  window.history.replaceState(
+    {},
+    '',
+    `${url.pathname}${url.search}${url.hash}`
+  )
+}
+
 export function AuthScreen({ onSuccess }: AuthModalProps) {
   const [mode, setMode] = useState<'login' | 'register'>('register')
   const [username, setUsername] = useState('')
   const [email, setEmail] = useState('')
   const [displayName, setDisplayName] = useState('')
   const [password, setPassword] = useState('')
+  const [referralCode, setReferralCode] = useState(() => readReferralCode())
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
 
@@ -28,12 +45,14 @@ export function AuthScreen({ onSuccess }: AuthModalProps) {
               email,
               display_name: displayName || username,
               password,
+              referral_code: referralCode.trim() || undefined,
             })
           : await api.login({
               username_or_email: username,
               password,
             })
       setToken(res.access_token)
+      clearReferralParam()
       onSuccess(res.user)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Не удалось войти')
@@ -116,6 +135,23 @@ export function AuthScreen({ onSuccess }: AuthModalProps) {
                   placeholder="alex@example.com"
                   className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-indigo-500"
                 />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-zinc-400 mb-1">
+                  Реферальный код пригласившего (необязательно)
+                </label>
+                <input
+                  type="text"
+                  value={referralCode}
+                  onChange={(e) => setReferralCode(e.target.value.toUpperCase())}
+                  placeholder="REF-XXXXXXXX"
+                  maxLength={32}
+                  className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3.5 py-2.5 text-sm text-white font-mono tracking-wide focus:outline-none focus:border-indigo-500"
+                />
+                <p className="text-[10px] text-zinc-500 mt-1">
+                  Бонусные дни начислятся вам и другу после первой активации
+                  подписки.
+                </p>
               </div>
             </>
           )}

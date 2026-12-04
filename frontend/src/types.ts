@@ -6,6 +6,7 @@ export interface User {
   avatar_color: string
   telegram_id?: number | null
   telegram_username?: string | null
+  referral_code?: string | null
   subscription_until?: string | null
   subscription_active?: boolean
   created_at: string
@@ -37,6 +38,9 @@ export interface SubscriptionActivateResponse {
   subscription_until: string
   remaining_seconds: number
   active: boolean
+  referral_bonus_seconds: number
+  referral_bonus_days: number
+  referral_message?: string | null
 }
 
 export interface SubscriptionEvent {
@@ -44,12 +48,57 @@ export interface SubscriptionEvent {
   plan: string
   plan_label: string
   duration_seconds: number
-  kind: 'activation' | 'extension'
+  kind: 'activation' | 'extension' | 'referral_bonus'
   code?: string | null
   batch?: string | null
   previous_until?: string | null
   new_until: string
   created_at: string
+}
+
+export interface ReferralItem {
+  id: number
+  display_name: string
+  username: string
+  status: 'pending' | 'rewarded' | 'rejected'
+  source: 'registration' | 'apply'
+  bonus_days: number
+  referrer_reward_seconds: number
+  referred_reward_seconds: number
+  capped: boolean
+  created_at: string
+  rewarded_at?: string | null
+}
+
+export interface ReferralApplied {
+  referrer_display_name: string
+  referrer_username: string
+  code: string
+  status: 'pending' | 'rewarded' | 'rejected'
+  bonus_days: number
+  created_at: string
+  rewarded_at?: string | null
+}
+
+export interface ReferralInfo {
+  code: string
+  link_path: string
+  bonus_days: number
+  bonus_seconds: number
+  invited_count: number
+  rewarded_count: number
+  bonus_seconds_earned: number
+  bonus_days_earned: number
+  max_rewards: number
+  rewards_left?: number | null
+  can_apply: boolean
+  applied?: ReferralApplied | null
+  referrals: ReferralItem[]
+}
+
+export interface ReferralApplyResponse {
+  message: string
+  applied: ReferralApplied
 }
 
 export interface TelegramStatus {

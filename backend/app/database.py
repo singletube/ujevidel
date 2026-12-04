@@ -80,6 +80,52 @@ async def _backfill_subscription_codes() -> None:
             )
 
 
+async def _backfill_referral_codes() -> None:
+    """
+    Выдаёт личный реферальный код старым аккаунтам.
+
+    Идемпотентно: пользователи с кодом не выбираются. Коды генерируются
+    заранее и проверяются на коллизии, чтобы уникальный индекс создавался
+    уже по готовым данным.
+    """
+    from sqlalchemy import select
+
+    from app.models import User
+    from app.referrals import generate_referral_code
+
+    async with AsyncSessionLocal() as session:
+        users = (
+            await session.execute(
+                select(User).where(User.referral_code.is_(None))
+            )
+        ).scalars().all()
+        if not users:
+            return
+
+        existing = set(
+            (
+                await session.execute(
+                    select(User.referral_code).where(
+                        User.referral_code.is_not(None)
+                    )
+                )
+            ).scalars().all()
+        )
+        changed = 0
+        for user in users:
+            for _ in range(20):
+                code = generate_referral_code()
+                if code in existing:
+                    continue
+                user.referral_code = code
+                existing.add(code)
+                changed += 1
+                break
+        if changed:
+            await session.commit()
+            logger.info("Сгенерировано реферальных кодов: %s", changed)
+
+
 async def init_db() -> None:
     """Создает расширение pgvector и все таблицы при старте."""
     from app import models  # noqa: F401
@@ -102,6 +148,12 @@ async def init_db() -> None:
                 "ADD COLUMN IF NOT EXISTS telegram_username VARCHAR(64)"
             )
         )
+        await conn.execute(
+            text(
+                "ALTER TABLE users "
+                "ADD COLUMN IF NOT EXISTS referral_code VARCHAR(24)"
+            )
+        )
         # Коды хранятся как HMAC-SHA256 (64 hex-символа), поэтому старую
         # колонку VARCHAR(32) нужно расширить. Миграция идемпотентна.
         await conn.execute(
@@ -118,6 +170,17 @@ async def init_db() -> None:
         )
 
     await _backfill_subscription_codes()
+    await _backfill_referral_codes()
+
+    # Уникальный индекс создаём после backfill: на существующей таблице
+    # create_all не добавляет индексы для новой колонки.
+    async with engine.begin() as conn:
+        await conn.execute(
+            text(
+                "CREATE UNIQUE INDEX IF NOT EXISTS ix_users_referral_code "
+                "ON users (referral_code)"
+            )
+        )
 
     # ANN-индексы для быстрого поиска кандидатов по эмбеддингам.
     # Отдельные транзакции и best-effort: если pgvector не умеет HNSW,

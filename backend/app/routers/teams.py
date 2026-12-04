@@ -15,6 +15,7 @@ from app.auth import (
 )
 from app.database import AsyncSessionLocal, get_db
 from app.models import Movie, Team, TeamMember, TeamVote, User
+from app.referrals import ensure_referral_code
 from app.schemas import (
     GuestJoinRequest,
     GuestJoinResponse,
@@ -107,6 +108,7 @@ async def _create_guest_user(db: AsyncSession, display_name: str) -> User:
         )
         db.add(guest)
         await db.flush()
+        await ensure_referral_code(db, guest)
         return guest
 
     raise HTTPException(

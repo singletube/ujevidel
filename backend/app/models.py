@@ -37,6 +37,10 @@ class User(Base):
     # человекочитаемый @ник для профиля (может отсутствовать).
     telegram_id: Mapped[int | None] = mapped_column(BigInteger, unique=True, nullable=True)
     telegram_username: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # Личный реферальный код. Не секрет: им делятся в ссылке ?ref=CODE.
+    referral_code: Mapped[str | None] = mapped_column(
+        String(24), unique=True, index=True, nullable=True
+    )
     # Конец оплаченного периода подписки. NULL или прошлое — подписка неактивна.
     subscription_until: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
@@ -286,6 +290,48 @@ class SubscriptionEvent(Base):
         DateTime(timezone=True), nullable=True
     )
     new_until: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+
+
+class Referral(Base):
+    """
+    Связка «пригласивший → приглашённый».
+
+    Одна запись на приглашённого пользователя: привязка происходит при
+    регистрации по ссылке или вручную до первой платной активации. Бонус
+    начисляется один раз — в момент первой активации кода приглашённым.
+
+    `status`:
+    - `pending` — ждём первую платную активацию;
+    - `rewarded` — бонус начислен (возможно, приглашающему 0 из-за лимита);
+    - `rejected` — привязка отклонена (например, самореферал).
+    """
+
+    __tablename__ = "referrals"
+    __table_args__ = (
+        UniqueConstraint("referred_user_id", name="uq_referral_referred_user"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    referrer_user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    referred_user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    # Снимок кода приглашающего на момент привязки.
+    code: Mapped[str] = mapped_column(String(24), nullable=False)
+    # registration | apply
+    source: Mapped[str] = mapped_column(String(16), default="registration", nullable=False)
+    # pending | rewarded | rejected
+    status: Mapped[str] = mapped_column(String(16), default="pending", nullable=False)
+    referrer_reward_seconds: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    referred_reward_seconds: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    rewarded_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, nullable=False
     )

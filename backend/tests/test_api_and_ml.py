@@ -43,6 +43,28 @@ async def _register(client: AsyncClient, username: str, email: str, name: str) -
     return data["access_token"], data["user"]["id"]
 
 
+async def _register_with_referral(
+    client: AsyncClient,
+    username: str,
+    email: str,
+    name: str,
+    referral_code: str,
+) -> tuple[str, int, str]:
+    res = await client.post(
+        "/api/auth/register",
+        json={
+            "username": username,
+            "email": email,
+            "display_name": name,
+            "password": "secret_password_123",
+            "referral_code": referral_code,
+        },
+    )
+    assert res.status_code == 201, res.text
+    data = res.json()
+    return data["access_token"], data["user"]["id"], data["user"]["referral_code"]
+
+
 async def _activate_subscription(
     client: AsyncClient,
     headers: dict,
@@ -1854,3 +1876,301 @@ def test_telegram_bot_parsing_and_chunks():
     assert _parse_command("/help") == ("help", "")
     assert _parse_command("просто текст") == ("", "")
     assert len(_chunks("a" * 3000 + "\n\n" + "b" * 3000)) == 2
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_referral_registration_and_bonus_flow():
+    from datetime import datetime, timezone
+    from uuid import uuid4
+
+    from app.database import AsyncSessionLocal
+    from app.subscription_codes import create_subscription_codes
+    from app.subscriptions import DAY
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        suffix = uuid4().hex[:8]
+        token_a, _ = await _register(
+            client,
+            f"ref_a_{suffix}",
+            f"ref_a_{suffix}@test.local",
+            "Пригласивший",
+        )
+        headers_a = {"Authorization": f"Bearer {token_a}"}
+        me_a = await client.get("/api/auth/me", headers=headers_a)
+        assert me_a.status_code == 200, me_a.text
+        code_a = me_a.json()["referral_code"]
+        assert code_a and code_a.startswith("REF-")
+
+        # Приглашённый вводит код строчными буквами и без дефисов.
+        raw_code = code_a.replace("-", "").lower()
+        token_b, _, code_b = await _register_with_referral(
+            client,
+            f"ref_b_{suffix}",
+            f"ref_b_{suffix}@test.local",
+            "Приглашённый",
+            raw_code,
+        )
+        headers_b = {"Authorization": f"Bearer {token_b}"}
+        assert code_b and code_b.startswith("REF-")
+        assert code_b != code_a
+
+        info_a = await client.get("/api/referrals/me", headers=headers_a)
+        assert info_a.status_code == 200, info_a.text
+        data_a = info_a.json()
+        assert data_a["code"] == code_a
+        assert data_a["invited_count"] == 1
+        assert data_a["rewarded_count"] == 0
+        assert data_a["bonus_days_earned"] == 0
+        assert data_a["referrals"][0]["status"] == "pending"
+        assert data_a["referrals"][0]["username"] == f"ref_b_{suffix}"
+        assert data_a["can_apply"] is True
+
+        info_b = await client.get("/api/referrals/me", headers=headers_b)
+        assert info_b.status_code == 200, info_b.text
+        data_b = info_b.json()
+        assert data_b["applied"] is not None
+        assert data_b["applied"]["referrer_username"] == f"ref_a_{suffix}"
+        assert data_b["applied"]["status"] == "pending"
+        assert data_b["can_apply"] is False
+
+        # Первая платная активация приглашённого начисляет бонус обоим.
+        async with AsyncSessionLocal() as db:
+            created = await create_subscription_codes(
+                db, "day", 1, batch=f"referral-{suffix}"
+            )
+            await db.commit()
+            sub_code = created[0].code
+
+        activated = await client.post(
+            "/api/subscriptions/activate",
+            headers=headers_b,
+            json={"code": sub_code},
+        )
+        assert activated.status_code == 200, activated.text
+        activated_data = activated.json()
+        assert activated_data["referral_bonus_seconds"] == 7 * DAY
+        assert activated_data["referral_bonus_days"] == 7
+        assert activated_data["referral_message"]
+        assert "7" in activated_data["referral_message"]
+
+        now = datetime.now(timezone.utc)
+        until_b = datetime.fromisoformat(activated_data["subscription_until"])
+        # День по коду + 7 бонусных дней.
+        assert 8 * DAY - 20 <= (until_b - now).total_seconds() <= 8 * DAY + 20
+
+        me_a_after = await client.get("/api/auth/me", headers=headers_a)
+        assert me_a_after.status_code == 200
+        assert me_a_after.json()["subscription_active"] is True
+        until_a = datetime.fromisoformat(me_a_after.json()["subscription_until"])
+        assert 7 * DAY - 20 <= (until_a - now).total_seconds() <= 7 * DAY + 20
+
+        info_a_after = await client.get("/api/referrals/me", headers=headers_a)
+        data_a_after = info_a_after.json()
+        assert data_a_after["rewarded_count"] == 1
+        assert data_a_after["bonus_days_earned"] == 7
+        assert data_a_after["referrals"][0]["status"] == "rewarded"
+        assert data_a_after["referrals"][0]["bonus_days"] == 7
+
+        history_a = await client.get(
+            "/api/subscriptions/history", headers=headers_a
+        )
+        assert history_a.status_code == 200, history_a.text
+        events_a = history_a.json()
+        assert len(events_a) == 1
+        assert events_a[0]["kind"] == "referral_bonus"
+        assert events_a[0]["plan"] == "referral"
+        assert events_a[0]["plan_label"] == "Реферальный бонус"
+        assert events_a[0]["duration_seconds"] == 7 * DAY
+
+        history_b = await client.get(
+            "/api/subscriptions/history", headers=headers_b
+        )
+        events_b = history_b.json()
+        assert {event["kind"] for event in events_b} == {
+            "activation",
+            "referral_bonus",
+        }
+        # Бонусное событие создано после активации и идёт первым.
+        assert events_b[0]["kind"] == "referral_bonus"
+
+        # Повторная активация не даёт реферальный бонус ещё раз.
+        async with AsyncSessionLocal() as db:
+            created_again = await create_subscription_codes(
+                db, "hour", 1, batch=f"referral-again-{suffix}"
+            )
+            await db.commit()
+            second_code = created_again[0].code
+
+        second = await client.post(
+            "/api/subscriptions/activate",
+            headers=headers_b,
+            json={"code": second_code},
+        )
+        assert second.status_code == 200, second.text
+        assert second.json()["referral_bonus_seconds"] == 0
+        assert second.json()["referral_message"] is None
+
+        me_a_second = await client.get("/api/auth/me", headers=headers_a)
+        assert (
+            me_a_second.json()["subscription_until"]
+            == me_a_after.json()["subscription_until"]
+        )
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_referral_guards_and_reward_cap():
+    from uuid import uuid4
+
+    from app.config import settings
+    from app.database import AsyncSessionLocal
+    from app.subscription_codes import create_subscription_codes
+    from app.subscriptions import DAY
+
+    old_max = settings.referral_max_rewards
+    settings.referral_max_rewards = 1
+    try:
+        transport = ASGITransport(app=app)
+        async with AsyncClient(
+            transport=transport, base_url="http://test"
+        ) as client:
+            suffix = uuid4().hex[:8]
+            token_a, _ = await _register(
+                client,
+                f"cap_a_{suffix}",
+                f"cap_a_{suffix}@test.local",
+                "Лимит",
+            )
+            headers_a = {"Authorization": f"Bearer {token_a}"}
+            code_a = (
+                await client.get("/api/auth/me", headers=headers_a)
+            ).json()["referral_code"]
+
+            # Неверный код при регистрации не создаёт аккаунт.
+            bad = await client.post(
+                "/api/auth/register",
+                json={
+                    "username": f"cap_bad_{suffix}",
+                    "email": f"cap_bad_{suffix}@test.local",
+                    "display_name": "Плохой код",
+                    "password": "secret_password_123",
+                    "referral_code": "REF-NOPE-NOPE",
+                },
+            )
+            assert bad.status_code == 400, bad.text
+
+            # Самореферал запрещён.
+            self_apply = await client.post(
+                "/api/referrals/apply",
+                headers=headers_a,
+                json={"code": code_a},
+            )
+            assert self_apply.status_code == 400, self_apply.text
+
+            token_b, _, _ = await _register_with_referral(
+                client,
+                f"cap_b_{suffix}",
+                f"cap_b_{suffix}@test.local",
+                "Первый друг",
+                code_a,
+            )
+            headers_b = {"Authorization": f"Bearer {token_b}"}
+
+            # Повторная привязка невозможна.
+            duplicate = await client.post(
+                "/api/referrals/apply",
+                headers=headers_b,
+                json={"code": code_a},
+            )
+            assert duplicate.status_code == 409, duplicate.text
+
+            async with AsyncSessionLocal() as db:
+                created = await create_subscription_codes(
+                    db, "day", 1, batch=f"cap-first-{suffix}"
+                )
+                await db.commit()
+                first_code = created[0].code
+            first = await client.post(
+                "/api/subscriptions/activate",
+                headers=headers_b,
+                json={"code": first_code},
+            )
+            assert first.status_code == 200, first.text
+            assert first.json()["referral_bonus_seconds"] == 7 * DAY
+            until_after_first = (
+                await client.get("/api/auth/me", headers=headers_a)
+            ).json()["subscription_until"]
+
+            # Второй друг упирается в лимит наград приглашающего: сам бонус
+            # получает, пригласивший — уже нет.
+            token_c, _, _ = await _register_with_referral(
+                client,
+                f"cap_c_{suffix}",
+                f"cap_c_{suffix}@test.local",
+                "Второй друг",
+                code_a,
+            )
+            headers_c = {"Authorization": f"Bearer {token_c}"}
+            async with AsyncSessionLocal() as db:
+                created = await create_subscription_codes(
+                    db, "day", 1, batch=f"cap-second-{suffix}"
+                )
+                await db.commit()
+                second_code = created[0].code
+            second = await client.post(
+                "/api/subscriptions/activate",
+                headers=headers_c,
+                json={"code": second_code},
+            )
+            assert second.status_code == 200, second.text
+            assert second.json()["referral_bonus_seconds"] == 7 * DAY
+            assert second.json()["referral_message"]
+
+            until_after_second = (
+                await client.get("/api/auth/me", headers=headers_a)
+            ).json()["subscription_until"]
+            assert until_after_second == until_after_first
+
+            info_a = (
+                await client.get("/api/referrals/me", headers=headers_a)
+            ).json()
+            assert info_a["rewarded_count"] == 2
+            assert info_a["bonus_days_earned"] == 7
+            assert info_a["rewards_left"] == 0
+            capped = next(
+                item
+                for item in info_a["referrals"]
+                if item["username"] == f"cap_c_{suffix}"
+            )
+            assert capped["capped"] is True
+            assert capped["bonus_days"] == 0
+
+            # После первой активации применить чужой код уже нельзя.
+            token_d, _ = await _register(
+                client,
+                f"cap_d_{suffix}",
+                f"cap_d_{suffix}@test.local",
+                "Поздний",
+            )
+            headers_d = {"Authorization": f"Bearer {token_d}"}
+            async with AsyncSessionLocal() as db:
+                created = await create_subscription_codes(
+                    db, "hour", 1, batch=f"cap-late-{suffix}"
+                )
+                await db.commit()
+                late_code = created[0].code
+            activated = await client.post(
+                "/api/subscriptions/activate",
+                headers=headers_d,
+                json={"code": late_code},
+            )
+            assert activated.status_code == 200, activated.text
+
+            late = await client.post(
+                "/api/referrals/apply",
+                headers=headers_d,
+                json={"code": code_a},
+            )
+            assert late.status_code == 409, late.text
+    finally:
+        settings.referral_max_rewards = old_max

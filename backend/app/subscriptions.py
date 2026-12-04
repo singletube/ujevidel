@@ -42,7 +42,15 @@ def plan_seconds(plan: str) -> int:
     return int(SUBSCRIPTION_PLANS[plan]["seconds"])
 
 
+# Псевдо-тарифы для событий истории, которые не являются продаваемыми кодами.
+EVENT_PLAN_LABELS: dict[str, str] = {
+    "referral": "Реферальный бонус",
+}
+
+
 def plan_label(plan: str) -> str:
+    if plan in EVENT_PLAN_LABELS:
+        return EVENT_PLAN_LABELS[plan]
     if plan not in SUBSCRIPTION_PLANS:
         return plan
     return str(SUBSCRIPTION_PLANS[plan]["label"])

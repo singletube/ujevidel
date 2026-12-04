@@ -16,6 +16,8 @@ import type {
   Movie,
   RateMovieResponse,
   RecommendationItem,
+  ReferralApplyResponse,
+  ReferralInfo,
   SubscriptionActivateResponse,
   SubscriptionEvent,
   SubscriptionPlan,
@@ -122,6 +124,7 @@ export const api = {
     email: string
     display_name: string
     password: string
+    referral_code?: string
   }) =>
     request<AuthResponse>('/api/auth/register', {
       method: 'POST',
@@ -285,6 +288,14 @@ export const api = {
 
   activateSubscription: (code: string) =>
     request<SubscriptionActivateResponse>('/api/subscriptions/activate', {
+      method: 'POST',
+      body: JSON.stringify({ code }),
+    }),
+
+  getReferralInfo: () => request<ReferralInfo>('/api/referrals/me'),
+
+  applyReferral: (code: string) =>
+    request<ReferralApplyResponse>('/api/referrals/apply', {
       method: 'POST',
       body: JSON.stringify({ code }),
     }),

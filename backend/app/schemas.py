@@ -68,6 +68,8 @@ class UserRegisterRequest(BaseModel):
     email: str = Field(min_length=5, max_length=255)
     display_name: str = Field(min_length=1, max_length=120)
     password: str = Field(min_length=6, max_length=128)
+    # Необязательный реферальный код пригласившего: REF-XXXXXXXX.
+    referral_code: str | None = Field(default=None, max_length=32)
 
 
 class UserLoginRequest(BaseModel):
@@ -83,6 +85,7 @@ class UserPublic(BaseModel):
     avatar_color: str
     telegram_id: int | None = None
     telegram_username: str | None = None
+    referral_code: str | None = None
     subscription_until: datetime | None = None
     subscription_active: bool = False
     created_at: datetime
@@ -121,6 +124,10 @@ class SubscriptionActivateResponse(BaseModel):
     subscription_until: datetime
     remaining_seconds: int
     active: bool
+    # Бонус за первую активацию по реферальной программе (0, если не было).
+    referral_bonus_seconds: int = 0
+    referral_bonus_days: int = 0
+    referral_message: str | None = None
 
 
 class SubscriptionEventOut(BaseModel):
@@ -134,6 +141,56 @@ class SubscriptionEventOut(BaseModel):
     previous_until: datetime | None = None
     new_until: datetime
     created_at: datetime
+
+
+# --- Referrals ---
+class ReferralApplyRequest(BaseModel):
+    code: str = Field(min_length=3, max_length=32)
+
+
+class ReferralItemOut(BaseModel):
+    id: int
+    display_name: str
+    username: str
+    status: str
+    source: str
+    bonus_days: int
+    referrer_reward_seconds: int
+    referred_reward_seconds: int
+    capped: bool = False
+    created_at: datetime
+    rewarded_at: datetime | None = None
+
+
+class ReferralAppliedOut(BaseModel):
+    referrer_display_name: str
+    referrer_username: str
+    code: str
+    status: str
+    bonus_days: int
+    created_at: datetime
+    rewarded_at: datetime | None = None
+
+
+class ReferralInfoOut(BaseModel):
+    code: str
+    link_path: str
+    bonus_days: int
+    bonus_seconds: int
+    invited_count: int
+    rewarded_count: int
+    bonus_seconds_earned: int
+    bonus_days_earned: int
+    max_rewards: int
+    rewards_left: int | None = None
+    can_apply: bool
+    applied: ReferralAppliedOut | None = None
+    referrals: list[ReferralItemOut]
+
+
+class ReferralApplyResponse(BaseModel):
+    message: str
+    applied: ReferralAppliedOut
 
 
 # --- Telegram ---

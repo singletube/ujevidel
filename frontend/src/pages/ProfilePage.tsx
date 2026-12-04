@@ -5,6 +5,7 @@ import {
   Copy,
   Crown,
   ExternalLink,
+  Gift,
   KeyRound,
   LogOut,
   Pencil,
@@ -21,6 +22,7 @@ import { getMoviePosterCandidates } from '../components/MoviePosterArt'
 import {
   CRITERIA_OPTIONS,
   type CollectionItem,
+  type ReferralInfo,
   type SubscriptionEvent,
   type SubscriptionStatus,
   type TasteProfile,
@@ -81,20 +83,29 @@ export function ProfilePage({ user, onLogout, onOpenAdmin }: ProfilePageProps) {
     ok: boolean
     text: string
   } | null>(null)
+  const [referral, setReferral] = useState<ReferralInfo | null>(null)
+  const [referralInput, setReferralInput] = useState('')
+  const [referralBusy, setReferralBusy] = useState(false)
+  const [referralMsg, setReferralMsg] = useState<{
+    ok: boolean
+    text: string
+  } | null>(null)
 
   const loadData = async () => {
-    const [p, col, sub, hist, tg] = await Promise.all([
+    const [p, col, sub, hist, tg, ref] = await Promise.all([
       api.getTasteProfile(),
       api.getCollection(),
       api.getSubscriptionStatus(),
       api.getSubscriptionHistory(),
       api.getTelegramStatus(),
+      api.getReferralInfo(),
     ])
     setProfile(p)
     setCollection(col)
     setSubscription(sub)
     setSubscriptionHistory(hist)
     setTelegram(tg)
+    setReferral(ref)
   }
 
   useEffect(() => {
@@ -125,8 +136,16 @@ export function ProfilePage({ user, onLogout, onOpenAdmin }: ProfilePageProps) {
       ])
       setSubscription(sub)
       setSubscriptionHistory(hist)
+      // Реферальная статистика не должна ломать сообщение об успешной
+      // активации, если её запрос временно не удался.
+      void api.getReferralInfo().then(setReferral).catch(() => undefined)
       setCodeInput('')
-      setSubscriptionMsg({ ok: true, text: res.message })
+      setSubscriptionMsg({
+        ok: true,
+        text: res.referral_message
+          ? `${res.message}. ${res.referral_message}`
+          : res.message,
+      })
     } catch (err) {
       setSubscriptionMsg({
         ok: false,
@@ -205,6 +224,40 @@ export function ProfilePage({ user, onLogout, onOpenAdmin }: ProfilePageProps) {
       setTelegramMsg({ ok: true, text: 'Ссылка скопирована' })
     } catch {
       setTelegramMsg({ ok: false, text: 'Не удалось скопировать ссылку' })
+    }
+  }
+
+  const copyReferralLink = async () => {
+    if (!referral) return
+    const link = `${window.location.origin}${referral.link_path}`
+    try {
+      await navigator.clipboard.writeText(link)
+      setReferralMsg({ ok: true, text: 'Реферальная ссылка скопирована' })
+    } catch {
+      setReferralMsg({ ok: false, text: 'Не удалось скопировать ссылку' })
+    }
+  }
+
+  const handleApplyReferral = async (e: React.FormEvent) => {
+    e.preventDefault()
+    const code = referralInput.trim()
+    if (!code || referralBusy) return
+    setReferralBusy(true)
+    setReferralMsg(null)
+    try {
+      const res = await api.applyReferral(code)
+      const info = await api.getReferralInfo()
+      setReferral(info)
+      setReferralInput('')
+      setReferralMsg({ ok: true, text: res.message })
+    } catch (err) {
+      setReferralMsg({
+        ok: false,
+        text:
+          err instanceof Error ? err.message : 'Не удалось применить код',
+      })
+    } finally {
+      setReferralBusy(false)
     }
   }
 
@@ -359,6 +412,168 @@ export function ProfilePage({ user, onLogout, onOpenAdmin }: ProfilePageProps) {
               </div>
             ))}
           </div>
+        )}
+      </div>
+
+      <div className="rounded-3xl border border-zinc-800 bg-zinc-900/80 p-5 space-y-4">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-sm font-bold text-white flex items-center gap-2">
+            <Gift className="w-4 h-4 text-pink-400" />
+            Приглашайте друзей
+          </h3>
+          {referral && (
+            <span className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-pink-500/15 text-pink-300">
+              +{referral.bonus_days} дн. каждому
+            </span>
+          )}
+        </div>
+
+        {!referral ? (
+          <p className="text-xs text-zinc-500">Загружаем реферальную программу…</p>
+        ) : (
+          <>
+            <p className="text-xs text-zinc-400">
+              Делитесь ссылкой. Когда друг впервые активирует код подписки, вы
+              оба получите по {referral.bonus_days} дн.
+            </p>
+
+            <div className="rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] text-zinc-500">Ваш код</span>
+                <span className="text-xs font-mono font-semibold text-pink-300">
+                  {referral.code}
+                </span>
+              </div>
+              <div className="text-[10px] font-mono text-zinc-400 break-all">
+                {window.location.origin}
+                {referral.link_path}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => void copyReferralLink()}
+              className="px-3 py-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-[11px] font-medium flex items-center gap-1.5"
+            >
+              <Copy className="w-3 h-3" />
+              Скопировать ссылку
+            </button>
+
+            <div className="grid grid-cols-3 gap-2 text-center">
+              <div className="rounded-2xl bg-zinc-950 border border-zinc-800 p-3">
+                <div className="text-lg font-extrabold text-white">
+                  {referral.invited_count}
+                </div>
+                <div className="text-[10px] text-zinc-400">Пришли</div>
+              </div>
+              <div className="rounded-2xl bg-zinc-950 border border-zinc-800 p-3">
+                <div className="text-lg font-extrabold text-emerald-300">
+                  {referral.rewarded_count}
+                </div>
+                <div className="text-[10px] text-zinc-400">Награждены</div>
+              </div>
+              <div className="rounded-2xl bg-zinc-950 border border-zinc-800 p-3">
+                <div className="text-lg font-extrabold text-pink-300">
+                  {referral.bonus_days_earned}
+                </div>
+                <div className="text-[10px] text-zinc-400">Бонусные дни</div>
+              </div>
+            </div>
+
+            {referral.max_rewards > 0 && (
+              <p className="text-[10px] text-zinc-500">
+                Осталось наград: {referral.rewards_left ?? 0} из{' '}
+                {referral.max_rewards}
+              </p>
+            )}
+
+            {referral.applied ? (
+              <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/30 px-3 py-2 text-xs text-emerald-300">
+                Вас пригласил @{referral.applied.referrer_username}
+                {referral.applied.status === 'rewarded'
+                  ? ` · бонус +${referral.applied.bonus_days} дн. начислен`
+                  : ' · бонус начислится после первой активации подписки'}
+              </div>
+            ) : referral.can_apply ? (
+              <form onSubmit={handleApplyReferral} className="flex gap-2">
+                <input
+                  type="text"
+                  value={referralInput}
+                  onChange={(e) =>
+                    setReferralInput(e.target.value.toUpperCase())
+                  }
+                  maxLength={32}
+                  placeholder="REF-XXXXXXXX"
+                  className="flex-1 rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-xs text-white font-mono tracking-wide placeholder:text-zinc-600 focus:outline-none focus:border-pink-500"
+                />
+                <button
+                  type="submit"
+                  disabled={referralBusy || !referralInput.trim()}
+                  className="px-3.5 py-2 rounded-xl bg-pink-600 hover:bg-pink-500 text-white text-xs font-semibold disabled:opacity-50 shrink-0"
+                >
+                  {referralBusy ? 'Проверяем...' : 'Применить'}
+                </button>
+              </form>
+            ) : null}
+
+            {referral.referrals.length > 0 && (
+              <div className="space-y-1.5">
+                <div className="text-xs font-semibold text-zinc-300">
+                  Приглашённые
+                </div>
+                {referral.referrals.slice(0, 5).map((item) => (
+                  <div
+                    key={item.id}
+                    className="flex items-center justify-between gap-2 rounded-xl bg-zinc-950/70 border border-zinc-800 px-3 py-2"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs text-zinc-200 font-medium truncate">
+                        {item.display_name}{' '}
+                        <span className="text-zinc-500">@{item.username}</span>
+                      </div>
+                      <div className="text-[10px] text-zinc-500">
+                        {formatUntil(item.created_at)}
+                      </div>
+                    </div>
+                    <span
+                      className={`text-[10px] font-semibold shrink-0 ${
+                        item.status === 'rewarded'
+                          ? item.capped
+                            ? 'text-amber-300'
+                            : 'text-emerald-300'
+                          : item.status === 'rejected'
+                            ? 'text-rose-300'
+                            : 'text-zinc-400'
+                      }`}
+                    >
+                      {item.status === 'rewarded'
+                        ? item.capped
+                          ? 'Лимит'
+                          : `+${item.bonus_days} дн.`
+                        : item.status === 'rejected'
+                          ? 'Отклонён'
+                          : 'Ждём активацию'}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {referralMsg && (
+              <p
+                className={`text-xs rounded-xl px-3 py-2 border flex items-center gap-1.5 ${
+                  referralMsg.ok
+                    ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                    : 'bg-red-500/10 border-red-500/30 text-red-300'
+                }`}
+              >
+                {referralMsg.ok && (
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                )}
+                {referralMsg.text}
+              </p>
+            )}
+          </>
         )}
       </div>
 

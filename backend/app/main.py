@@ -11,6 +11,7 @@ from app.routers import (
     auth,
     movies,
     recommendations,
+    referrals,
     subscriptions,
     teams,
     telegram,
@@ -51,6 +52,7 @@ app.include_router(actors.router)
 app.include_router(recommendations.router)
 app.include_router(teams.router)
 app.include_router(subscriptions.router)
+app.include_router(referrals.router)
 app.include_router(admin.router)
 app.include_router(telegram.router)
 

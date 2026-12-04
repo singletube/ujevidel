@@ -6,6 +6,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth import create_access_token, get_current_user, hash_password, verify_password
 from app.database import get_db
 from app.models import User
+from app.referrals import (
+    ensure_referral_code,
+    find_user_by_referral_code,
+    link_referral,
+)
 from app.schemas import AuthResponse, UserLoginRequest, UserPublic, UserRegisterRequest
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
@@ -35,6 +40,23 @@ async def register(payload: UserRegisterRequest, db: AsyncSession = Depends(get_
             detail="Пользователь с таким логином или email уже существует",
         )
 
+    # Реферальный код проверяем до создания аккаунта: неверная ссылка не
+    # должна оставлять «полузарегистрированного» пользователя.
+    referrer: User | None = None
+    raw_referral = (payload.referral_code or "").strip()
+    if raw_referral:
+        referrer = await find_user_by_referral_code(db, raw_referral)
+        if referrer is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Реферальный код не найден",
+            )
+        if referrer.username == username or referrer.email == email:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Нельзя использовать свой реферальный код",
+            )
+
     user = User(
         username=username,
         email=email,
@@ -43,6 +65,11 @@ async def register(payload: UserRegisterRequest, db: AsyncSession = Depends(get_
         avatar_color=random.choice(AVATAR_PALETTE),
     )
     db.add(user)
+    await db.flush()
+    await ensure_referral_code(db, user)
+    if referrer is not None:
+        await link_referral(db, referrer, user, source="registration")
+
     await db.commit()
     await db.refresh(user)
 
