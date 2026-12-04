@@ -2144,6 +2144,44 @@ async def test_telegram_disabled_without_token():
         settings.telegram_bot_username = old_username
 
 
+def test_telegram_api_method_names_are_camelcase(monkeypatch):
+    """
+    Bot API принимает только camelCase-имена методов.
+
+    Регрессия `send_message` вместо `sendMessage` возвращает 404 Not Found:
+    getUpdates при этом работает, поэтому бот «жив», но молчит в ответ.
+    """
+    import asyncio
+
+    from app.telegram_api import TelegramAPI
+
+    captured: list[str] = []
+
+    async def fake_call(self, method: str, **params):
+        captured.append(method)
+        return None
+
+    monkeypatch.setattr(TelegramAPI, "call", fake_call)
+
+    async def run() -> None:
+        api = TelegramAPI("token", "https://api.telegram.org")
+        try:
+            await api.send_message(1, "hi")
+            await api.delete_webhook()
+            await api.set_my_commands([])
+            await api.get_updates(0)
+        finally:
+            await api.close()
+
+    asyncio.run(run())
+    assert captured == [
+        "sendMessage",
+        "deleteWebhook",
+        "setMyCommands",
+        "getUpdates",
+    ]
+
+
 def test_telegram_bot_parsing_and_chunks():
     from scripts.telegram_bot import _chunks, _parse_command
 

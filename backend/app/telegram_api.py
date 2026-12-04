@@ -117,7 +117,7 @@ class TelegramAPI:
 
     async def send_message(self, chat_id: int, text: str) -> None:
         await self.call(
-            "send_message",
+            "sendMessage",
             chat_id=chat_id,
             text=text,
             parse_mode="HTML",
