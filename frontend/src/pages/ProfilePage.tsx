@@ -18,6 +18,7 @@ import {
 import { api, ApiError } from '../api'
 import { EditRatingModal } from '../components/EditRatingModal'
 import { FavoriteActorsCard } from '../components/FavoriteActorsCard'
+import { HistoryImportCard } from '../components/HistoryImportCard'
 import { getMoviePosterCandidates } from '../components/MoviePosterArt'
 import {
   CRITERIA_OPTIONS,
@@ -414,6 +415,8 @@ export function ProfilePage({ user, onLogout, onOpenAdmin }: ProfilePageProps) {
           </div>
         )}
       </div>
+
+      <HistoryImportCard onImported={() => void loadData()} />
 
       <div className="rounded-3xl border border-zinc-800 bg-zinc-900/80 p-5 space-y-4">
         <div className="flex items-center justify-between gap-2">

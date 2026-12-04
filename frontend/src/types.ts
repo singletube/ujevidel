@@ -101,6 +101,39 @@ export interface ReferralApplyResponse {
   applied: ReferralApplied
 }
 
+export interface HistoryImportPreviewItem {
+  line: number
+  title: string
+  year?: number | null
+  movie_id?: number | null
+  matched_title?: string | null
+  matched_year?: number | null
+  status: 'watched' | 'watchlist' | 'not_watched'
+  score?: number | null
+  verdict?: 'like' | 'dislike' | null
+  action: 'create' | 'update' | 'skip'
+  match: string
+}
+
+export interface HistoryImportMiss {
+  line: number
+  title: string
+  year?: number | null
+  reason: string
+}
+
+export interface HistoryImportResult {
+  dry_run: boolean
+  total: number
+  imported: number
+  updated: number
+  skipped: number
+  not_found_count: number
+  not_found: HistoryImportMiss[]
+  errors: string[]
+  preview: HistoryImportPreviewItem[]
+}
+
 export interface TelegramStatus {
   configured: boolean
   linked: boolean

@@ -1361,6 +1361,119 @@ async def test_pair_mode_flow():
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_history_import_flow():
+    import csv
+    import io
+    from uuid import uuid4
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        suffix = uuid4().hex[:8]
+        token, _ = await _register(
+            client,
+            f"import_{suffix}",
+            f"import_{suffix}@test.local",
+            "Импортёр",
+        )
+        headers = {"Authorization": f"Bearer {token}"}
+
+        deck = await client.get("/api/movies/deck?limit=5", headers=headers)
+        assert deck.status_code == 200, deck.text
+        movies = deck.json()
+        assert len(movies) >= 2
+        first = movies[0]
+        second = movies[1]
+        assert first["imdb_id"] and second["id"] != first["id"]
+
+        buffer = io.StringIO()
+        writer = csv.writer(buffer)
+        writer.writerow(["title", "year", "status", "score", "verdict"])
+        writer.writerow([first["title_ru"], first["release_year"], "watched", "9", "like"])
+        writer.writerow([second["title_ru"], second["release_year"], "watchlist", "", ""])
+        writer.writerow(["Совершенно неизвестный фильм", 1999, "watched", "7", ""])
+        # Повтор фильма в файле не должен создать вторую оценку.
+        writer.writerow([first["title_ru"], first["release_year"], "watched", "8", "like"])
+        content = buffer.getvalue()
+
+        # 1. Предпросмотр ничего не пишет.
+        preview = await client.post(
+            "/api/import/history",
+            headers=headers,
+            json={"content": content, "dry_run": True},
+        )
+        assert preview.status_code == 200, preview.text
+        preview_data = preview.json()
+        assert preview_data["dry_run"] is True
+        assert preview_data["total"] == 4
+        assert preview_data["imported"] == 2
+        assert preview_data["updated"] == 0
+        assert preview_data["skipped"] == 1
+        assert preview_data["not_found_count"] == 1
+        assert preview_data["not_found"][0]["title"] == "Совершенно неизвестный фильм"
+
+        collection = await client.get("/api/movies/collection", headers=headers)
+        assert collection.status_code == 200
+        assert collection.json() == []
+
+        # 2. Реальный импорт создаёт оценки с правильными полями.
+        applied = await client.post(
+            "/api/import/history",
+            headers=headers,
+            json={"content": content, "dry_run": False},
+        )
+        assert applied.status_code == 200, applied.text
+        applied_data = applied.json()
+        assert applied_data["imported"] == 2
+        assert applied_data["skipped"] == 1
+
+        collection = await client.get("/api/movies/collection", headers=headers)
+        assert collection.status_code == 200
+        by_id = {item["movie"]["id"]: item for item in collection.json()}
+        assert len(by_id) == 2
+        assert by_id[first["id"]]["rating"]["score"] == 9
+        assert by_id[first["id"]]["rating"]["quick_verdict"] == "like"
+        assert by_id[second["id"]]["rating"]["status"] == "watchlist"
+        assert by_id[second["id"]]["rating"]["score"] is None
+
+        # 3. Формат IMDb (`Const`, `Your Rating`) обновляет существующую оценку.
+        imdb_buffer = io.StringIO()
+        imdb_writer = csv.writer(imdb_buffer)
+        imdb_writer.writerow(["Const", "Title", "Year", "Your Rating"])
+        imdb_writer.writerow(
+            [first["imdb_id"], first["title_orig"], first["release_year"], "3"]
+        )
+        reimport = await client.post(
+            "/api/import/history",
+            headers=headers,
+            json={"content": imdb_buffer.getvalue(), "dry_run": False},
+        )
+        assert reimport.status_code == 200, reimport.text
+        reimport_data = reimport.json()
+        assert reimport_data["imported"] == 0
+        assert reimport_data["updated"] == 1
+
+        collection = await client.get("/api/movies/collection", headers=headers)
+        by_id = {item["movie"]["id"]: item for item in collection.json()}
+        assert by_id[first["id"]]["rating"]["score"] == 3
+        assert by_id[first["id"]]["rating"]["quick_verdict"] == "dislike"
+
+        # 4. Файл без колонок названия/id отклоняется с понятной ошибкой.
+        bad = await client.post(
+            "/api/import/history",
+            headers=headers,
+            json={"content": "foo,bar\n1,2\n", "dry_run": True},
+        )
+        assert bad.status_code == 400
+
+        # 5. Без авторизации импорт недоступен.
+        unauth = await client.post(
+            "/api/import/history",
+            json={"content": "title\nМатрица\n", "dry_run": True},
+        )
+        assert unauth.status_code in (401, 403)
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_subscription_code_activation_flow():
     from datetime import datetime, timezone
     from uuid import uuid4

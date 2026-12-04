@@ -13,6 +13,7 @@ import type {
   CollectionItem,
   FavoriteActor,
   GuestJoinResponse,
+  HistoryImportResult,
   Movie,
   PairPreview,
   PairState,
@@ -322,6 +323,18 @@ export const api = {
       `/api/pairs/${encodeURIComponent(code)}/leave`,
       { method: 'POST' }
     ),
+
+  previewHistoryImport: (content: string) =>
+    request<HistoryImportResult>('/api/import/history', {
+      method: 'POST',
+      body: JSON.stringify({ content, dry_run: true }),
+    }),
+
+  importHistory: (content: string) =>
+    request<HistoryImportResult>('/api/import/history', {
+      method: 'POST',
+      body: JSON.stringify({ content, dry_run: false }),
+    }),
 
   getSubscriptionPlans: () => request<SubscriptionPlan[]>('/api/subscriptions/plans'),
 

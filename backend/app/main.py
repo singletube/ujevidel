@@ -9,6 +9,7 @@ from app.routers import (
     actors,
     admin,
     auth,
+    imports,
     movies,
     pairs,
     recommendations,
@@ -49,6 +50,7 @@ app.add_middleware(
 
 app.include_router(auth.router)
 app.include_router(movies.router)
+app.include_router(imports.router)
 app.include_router(actors.router)
 app.include_router(recommendations.router)
 app.include_router(teams.router)

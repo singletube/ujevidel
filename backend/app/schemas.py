@@ -193,6 +193,45 @@ class ReferralApplyResponse(BaseModel):
     applied: ReferralAppliedOut
 
 
+# --- Import history ---
+class HistoryImportRequest(BaseModel):
+    content: str = Field(min_length=1, max_length=2_000_000)
+    dry_run: bool = False
+
+
+class HistoryImportPreviewItemOut(BaseModel):
+    line: int
+    title: str
+    year: int | None = None
+    movie_id: int | None = None
+    matched_title: str | None = None
+    matched_year: int | None = None
+    status: str
+    score: float | None = None
+    verdict: str | None = None
+    action: Literal["create", "update", "skip"]
+    match: str
+
+
+class HistoryImportMissOut(BaseModel):
+    line: int
+    title: str
+    year: int | None = None
+    reason: str
+
+
+class HistoryImportResultOut(BaseModel):
+    dry_run: bool
+    total: int
+    imported: int
+    updated: int
+    skipped: int
+    not_found_count: int
+    not_found: list[HistoryImportMissOut]
+    errors: list[str]
+    preview: list[HistoryImportPreviewItemOut]
+
+
 # --- Telegram ---
 class TelegramStatusOut(BaseModel):
     configured: bool
