@@ -1938,7 +1938,16 @@ async def test_telegram_link_flow():
                 "linked": False,
                 "telegram_id": None,
                 "telegram_username": None,
+                "notifications_enabled": False,
             }
+
+            # Без привязки включить уведомления нельзя.
+            early_settings = await client.patch(
+                "/api/telegram/settings",
+                headers=headers,
+                json={"notifications_enabled": True},
+            )
+            assert early_settings.status_code == 409
 
             link_res = await client.post("/api/telegram/link", headers=headers)
             assert link_res.status_code == 200, link_res.text
@@ -1980,10 +1989,36 @@ async def test_telegram_link_flow():
             assert linked.json()["linked"] is True
             assert linked.json()["telegram_id"] == telegram_id
             assert linked.json()["telegram_username"] == f"tg_{suffix}"
+            assert linked.json()["notifications_enabled"] is False
+
+            enabled = await client.patch(
+                "/api/telegram/settings",
+                headers=headers,
+                json={"notifications_enabled": True},
+            )
+            assert enabled.status_code == 200, enabled.text
+            assert enabled.json()["notifications_enabled"] is True
+
+            disabled = await client.patch(
+                "/api/telegram/settings",
+                headers=headers,
+                json={"notifications_enabled": False},
+            )
+            assert disabled.status_code == 200, disabled.text
+            assert disabled.json()["notifications_enabled"] is False
+
+            enabled_again = await client.patch(
+                "/api/telegram/settings",
+                headers=headers,
+                json={"notifications_enabled": True},
+            )
+            assert enabled_again.status_code == 200
+            assert enabled_again.json()["notifications_enabled"] is True
 
             unlinked = await client.delete("/api/telegram/link", headers=headers)
             assert unlinked.status_code == 200
             assert unlinked.json()["linked"] is False
+            assert unlinked.json()["notifications_enabled"] is False
 
             async with AsyncSessionLocal() as db:
                 assert await find_user_by_telegram_id(db, telegram_id) is None
@@ -2119,6 +2154,385 @@ def test_telegram_bot_parsing_and_chunks():
     assert _parse_command("/help") == ("help", "")
     assert _parse_command("просто текст") == ("", "")
     assert len(_chunks("a" * 3000 + "\n\n" + "b" * 3000)) == 2
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_telegram_notification_dedupe_and_failure_retry(monkeypatch):
+    from uuid import uuid4
+
+    from sqlalchemy import func, select
+
+    from app.config import settings
+    from app.database import AsyncSessionLocal
+    from app.models import NotificationLog, User
+    from app.notifications import notify_user
+
+    old_token = settings.telegram_bot_token
+    old_username = settings.telegram_bot_username
+    settings.telegram_bot_token = "test-token"
+    settings.telegram_bot_username = "ujevidel_test_bot"
+    delivered: list[tuple[int, str]] = []
+
+    async def fake_send(chat_id: int, text: str) -> None:
+        delivered.append((chat_id, text))
+
+    async def failing_send(chat_id: int, text: str) -> None:
+        raise RuntimeError("network down")
+
+    monkeypatch.setattr("app.notifications.send_telegram_message", fake_send)
+    try:
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            suffix = uuid4().hex[:8]
+            token, user_id = await _register(
+                client,
+                f"notify_{suffix}",
+                f"notify_{suffix}@test.local",
+                "Уведомляемый",
+            )
+            assert token
+
+            telegram_id = 930_000_000 + user_id
+            async with AsyncSessionLocal() as db:
+                user = await db.get(User, user_id)
+                assert user is not None
+                user.telegram_id = telegram_id
+                user.telegram_username = f"notify_{suffix}"
+                user.telegram_notifications = True
+                await db.commit()
+
+            key = f"test_notification:{suffix}"
+            first = await notify_user(
+                user_id, "test", "<b>Привет</b>", key
+            )
+            assert first.status == "sent"
+            assert delivered == [(telegram_id, "<b>Привет</b>")]
+
+            # Повтор с тем же ключом не отправляет второе сообщение.
+            second = await notify_user(
+                user_id, "test", "<b>Привет</b>", key
+            )
+            assert second.status == "duplicate"
+            assert len(delivered) == 1
+
+            async with AsyncSessionLocal() as db:
+                log = (
+                    await db.execute(
+                        select(NotificationLog).where(
+                            NotificationLog.dedupe_key == key
+                        )
+                    )
+                ).scalar_one()
+                assert log.sent_at is not None
+
+            # Без явного согласия сервис молчит.
+            async with AsyncSessionLocal() as db:
+                user = await db.get(User, user_id)
+                assert user is not None
+                user.telegram_notifications = False
+                await db.commit()
+            skipped = await notify_user(
+                user_id, "test", "не должно уйти", f"{key}:off"
+            )
+            assert skipped.status == "skipped"
+            assert len(delivered) == 1
+
+            # Ошибка сети освобождает dedupe-ключ: повторная попытка проходит.
+            async with AsyncSessionLocal() as db:
+                user = await db.get(User, user_id)
+                assert user is not None
+                user.telegram_notifications = True
+                await db.commit()
+            monkeypatch.setattr(
+                "app.notifications.send_telegram_message", failing_send
+            )
+            retry_key = f"{key}:retry"
+            failed = await notify_user(user_id, "test", "retry", retry_key)
+            assert failed.status == "failed"
+            assert failed.error and "network down" in failed.error
+            async with AsyncSessionLocal() as db:
+                count = await db.scalar(
+                    select(func.count())
+                    .select_from(NotificationLog)
+                    .where(NotificationLog.dedupe_key == retry_key)
+                )
+                assert int(count or 0) == 0
+
+            monkeypatch.setattr(
+                "app.notifications.send_telegram_message", fake_send
+            )
+            retried = await notify_user(user_id, "test", "retry", retry_key)
+            assert retried.status == "sent"
+            assert len(delivered) == 2
+    finally:
+        settings.telegram_bot_token = old_token
+        settings.telegram_bot_username = old_username
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_pair_notifications_on_join_and_match(monkeypatch):
+    import asyncio
+    from uuid import uuid4
+
+    from app.config import settings
+    from app.database import AsyncSessionLocal
+    from app.models import User
+
+    old_token = settings.telegram_bot_token
+    old_username = settings.telegram_bot_username
+    settings.telegram_bot_token = "test-token"
+    settings.telegram_bot_username = "ujevidel_test_bot"
+    delivered: list[tuple[int, str]] = []
+
+    async def fake_send(chat_id: int, text: str) -> None:
+        delivered.append((chat_id, text))
+
+    monkeypatch.setattr("app.notifications.send_telegram_message", fake_send)
+    try:
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            suffix = uuid4().hex[:8]
+            token_a, id_a = await _register(
+                client,
+                f"pairnotify_a_{suffix}",
+                f"pairnotify_a_{suffix}@test.local",
+                "Аня",
+            )
+            token_b, id_b = await _register(
+                client,
+                f"pairnotify_b_{suffix}",
+                f"pairnotify_b_{suffix}@test.local",
+                "Борис",
+            )
+            headers_a = {"Authorization": f"Bearer {token_a}"}
+            headers_b = {"Authorization": f"Bearer {token_b}"}
+
+            async with AsyncSessionLocal() as db:
+                for user_id, telegram_id in (
+                    (id_a, 940_000_000 + id_a),
+                    (id_b, 950_000_000 + id_b),
+                ):
+                    user = await db.get(User, user_id)
+                    assert user is not None
+                    user.telegram_id = telegram_id
+                    user.telegram_username = f"pairnotify_{user_id}"
+                    user.telegram_notifications = True
+                await db.commit()
+
+            created = await client.post(
+                "/api/pairs",
+                headers=headers_a,
+                json={
+                    "name": "Уведомления",
+                    "vibe_prompt": "",
+                    "allow_rewatch": False,
+                },
+            )
+            assert created.status_code == 201, created.text
+            code = created.json()["code"]
+
+            joined = await client.post(
+                f"/api/pairs/{code}/join", headers=headers_b
+            )
+            assert joined.status_code == 200, joined.text
+            for _ in range(50):
+                if delivered:
+                    break
+                await asyncio.sleep(0.02)
+            assert len(delivered) == 1
+            assert "Борис" in delivered[0][1]
+
+            generated = await client.post(
+                f"/api/pairs/{code}/generate",
+                headers=headers_a,
+                json={
+                    "vibe_prompt": "",
+                    "allow_rewatch": False,
+                    "limit": 5,
+                },
+            )
+            assert generated.status_code == 200, generated.text
+            candidates = generated.json()["candidates"]
+            assert candidates
+            movie_id = candidates[0]["movie"]["id"]
+
+            first_vote = await client.post(
+                f"/api/pairs/{code}/vote",
+                headers=headers_a,
+                json={"movie_id": movie_id, "vote": "like"},
+            )
+            assert first_vote.status_code == 200, first_vote.text
+            second_vote = await client.post(
+                f"/api/pairs/{code}/vote",
+                headers=headers_b,
+                json={"movie_id": movie_id, "vote": "like"},
+            )
+            assert second_vote.status_code == 200, second_vote.text
+            assert second_vote.json()["status"] == "matched"
+
+            for _ in range(50):
+                if len(delivered) >= 3:
+                    break
+                await asyncio.sleep(0.02)
+            assert len(delivered) == 3
+            assert sum("Мэтч" in text for _, text in delivered) == 2
+
+            # Повторный лайк того же фильма не дублирует мэтч-уведомление.
+            repeated = await client.post(
+                f"/api/pairs/{code}/vote",
+                headers=headers_b,
+                json={"movie_id": movie_id, "vote": "like"},
+            )
+            assert repeated.status_code == 200, repeated.text
+            await asyncio.sleep(0.1)
+            assert len(delivered) == 3
+    finally:
+        settings.telegram_bot_token = old_token
+        settings.telegram_bot_username = old_username
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_referral_bonus_sends_telegram_notifications(monkeypatch):
+    import asyncio
+    from uuid import uuid4
+
+    from app.config import settings
+    from app.database import AsyncSessionLocal
+    from app.models import User
+    from app.subscription_codes import create_subscription_codes
+
+    old_token = settings.telegram_bot_token
+    old_username = settings.telegram_bot_username
+    settings.telegram_bot_token = "test-token"
+    settings.telegram_bot_username = "ujevidel_test_bot"
+    delivered: list[tuple[int, str]] = []
+
+    async def fake_send(chat_id: int, text: str) -> None:
+        delivered.append((chat_id, text))
+
+    monkeypatch.setattr("app.notifications.send_telegram_message", fake_send)
+    try:
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            suffix = uuid4().hex[:8]
+            token_a, id_a = await _register(
+                client,
+                f"refnotify_a_{suffix}",
+                f"refnotify_a_{suffix}@test.local",
+                "Пригласивший",
+            )
+            headers_a = {"Authorization": f"Bearer {token_a}"}
+            referral_code = (
+                await client.get("/api/auth/me", headers=headers_a)
+            ).json()["referral_code"]
+            token_b, id_b, _ = await _register_with_referral(
+                client,
+                f"refnotify_b_{suffix}",
+                f"refnotify_b_{suffix}@test.local",
+                "Приглашённый",
+                referral_code,
+            )
+            headers_b = {"Authorization": f"Bearer {token_b}"}
+
+            async with AsyncSessionLocal() as db:
+                for user_id, telegram_id in (
+                    (id_a, 960_000_000 + id_a),
+                    (id_b, 970_000_000 + id_b),
+                ):
+                    user = await db.get(User, user_id)
+                    assert user is not None
+                    user.telegram_id = telegram_id
+                    user.telegram_username = f"refnotify_{user_id}"
+                    user.telegram_notifications = True
+                await db.commit()
+
+            async with AsyncSessionLocal() as db:
+                created = await create_subscription_codes(
+                    db, "day", 1, batch=f"refnotify-{suffix}"
+                )
+                await db.commit()
+                code = created[0].code
+
+            activated = await client.post(
+                "/api/subscriptions/activate",
+                headers=headers_b,
+                json={"code": code},
+            )
+            assert activated.status_code == 200, activated.text
+            assert activated.json()["referral_bonus_seconds"] > 0
+
+            for _ in range(50):
+                if len(delivered) >= 2:
+                    break
+                await asyncio.sleep(0.02)
+            assert len(delivered) == 2
+            texts = [text for _, text in delivered]
+            assert any("Пригласивший" in text for text in texts)
+            assert any("Приглашённый" in text for text in texts)
+    finally:
+        settings.telegram_bot_token = old_token
+        settings.telegram_bot_username = old_username
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_subscription_expiry_notification_job(monkeypatch):
+    from datetime import timedelta
+    from uuid import uuid4
+
+    from app.config import settings
+    from app.database import AsyncSessionLocal
+    from app.models import User
+    from app.subscriptions import utcnow
+    from scripts.telegram_bot import _notify_expiring_subscriptions
+
+    old_token = settings.telegram_bot_token
+    old_username = settings.telegram_bot_username
+    settings.telegram_bot_token = "test-token"
+    settings.telegram_bot_username = "ujevidel_test_bot"
+    delivered: list[tuple[int, str]] = []
+
+    async def fake_send(chat_id: int, text: str) -> None:
+        delivered.append((chat_id, text))
+
+    monkeypatch.setattr("app.notifications.send_telegram_message", fake_send)
+    try:
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            suffix = uuid4().hex[:8]
+            token, user_id = await _register(
+                client,
+                f"expiry_{suffix}",
+                f"expiry_{suffix}@test.local",
+                "Скоро конец",
+            )
+            assert token
+            telegram_id = 980_000_000 + user_id
+            async with AsyncSessionLocal() as db:
+                user = await db.get(User, user_id)
+                assert user is not None
+                user.telegram_id = telegram_id
+                user.telegram_username = f"expiry_{suffix}"
+                user.telegram_notifications = True
+                user.subscription_until = utcnow() + timedelta(days=2)
+                await db.commit()
+
+            checked = await _notify_expiring_subscriptions()
+            assert checked >= 1
+            ours = [
+                text for chat_id, text in delivered if chat_id == telegram_id
+            ]
+            assert len(ours) == 1
+            assert "Подписка скоро закончится" in ours[0]
+
+            # Повторный часовой прогон не дублирует напоминание.
+            await _notify_expiring_subscriptions()
+            ours_again = [
+                text for chat_id, text in delivered if chat_id == telegram_id
+            ]
+            assert len(ours_again) == 1
+    finally:
+        settings.telegram_bot_token = old_token
+        settings.telegram_bot_username = old_username
 
 
 @pytest.mark.asyncio(loop_scope="session")

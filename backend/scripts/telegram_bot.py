@@ -24,10 +24,9 @@ from __future__ import annotations
 import asyncio
 import html
 import logging
-import socket
 import sys
-from datetime import timezone
-from urllib.parse import urlparse
+from contextlib import suppress
+from datetime import timedelta, timezone
 
 import httpx
 from sqlalchemy import func, select
@@ -35,7 +34,8 @@ from sqlalchemy import func, select
 from app.config import settings
 from app.database import AsyncSessionLocal, init_db
 from app.models import Movie, User, UserRating
-from app.subscriptions import is_active, remaining_seconds
+from app.notifications import notify_subscription_expiry
+from app.subscriptions import is_active, remaining_seconds, utcnow
 from app.telegram import (
     bot_configured,
     bot_username,
@@ -43,20 +43,26 @@ from app.telegram import (
     find_user_by_telegram_id,
     unlink_user,
 )
+from app.telegram_api import (
+    TelegramAPI,
+    TelegramAPIError,
+    install_dns_override,
+    redact_telegram_error,
+)
 
 logger = logging.getLogger("ujevidel.telegram")
 
 POLL_TIMEOUT = 30
 MAX_MESSAGE_LEN = 4000
 RECOMMEND_LIMIT = 5
+# Раз в час проверяем, кому скоро продлевать подписку. Окно — 3 дня.
+EXPIRY_CHECK_INTERVAL = 3600
+EXPIRY_WINDOW = timedelta(days=3)
 
 
 def _redact(text: str) -> str:
     """Убирает токен бота из сообщений об ошибках и логов."""
-    token = settings.telegram_bot_token.strip()
-    if token:
-        return text.replace(token, "***")
-    return text
+    return redact_telegram_error(text)
 
 COMMANDS = [
     {"command": "recommend", "description": "Подобрать фильмы по вкусу"},
@@ -71,111 +77,12 @@ HELP_TEXT = (
     "/recommend [вайб] — персональные рекомендации. Можно добавить настроение: "
     "<code>/recommend мрачный осенний</code>. Нужна активная подписка.\n"
     "/random — случайный непросмотренный фильм, бесплатно.\n"
-    "/status — подписка и привязка аккаунта.\n"
+    "/status — подписка, привязка и уведомления.\n"
     "/unlink — отвязать Telegram.\n\n"
-    "Привязка: откройте профиль на сайте и нажмите «Привязать Telegram»."
+    "Привязка: откройте профиль на сайте и нажмите «Привязать Telegram».\n"
+    "Уведомления о мэтче в паре, бонусе за друга и скором конце подписки "
+    "включаются в профиле."
 )
-
-
-class TelegramAPIError(RuntimeError):
-    pass
-
-
-_original_getaddrinfo = socket.getaddrinfo
-_dns_override_installed = False
-
-
-def install_dns_override() -> None:
-    """
-    Подменяет DNS только для хоста Bot API в текущем процессе.
-
-    В некоторых сетях `api.telegram.org` резолвится в заблокированный IP,
-    хотя другие IP Telegram доступны. Настройка `TELEGRAM_API_IP` позволяет
-    подключиться к рабочему IP, сохранив настоящее имя для TLS/SNI.
-    """
-    global _dns_override_installed
-    if _dns_override_installed or not settings.telegram_api_ip.strip():
-        return
-
-    host = urlparse(settings.telegram_api_base).hostname or "api.telegram.org"
-    target_ip = settings.telegram_api_ip.strip()
-
-    def _getaddrinfo(
-        name,
-        port,
-        family=0,
-        type=0,
-        proto=0,
-        flags=0,
-    ):
-        if name in (host, host.encode("utf-8")):
-            return _original_getaddrinfo(
-                target_ip, port, family, type, proto, flags
-            )
-        return _original_getaddrinfo(name, port, family, type, proto, flags)
-
-    socket.getaddrinfo = _getaddrinfo
-    _dns_override_installed = True
-    logger.info(
-        "Bot API DNS override: %s -> %s",
-        host,
-        target_ip,
-    )
-
-
-class TelegramAPI:
-    """Минимальный async-клиент Bot API без сторонних обёрток."""
-
-    def __init__(self, token: str, base_url: str) -> None:
-        self._base = f"{base_url.rstrip('/')}/bot{token}"
-        proxy = settings.telegram_proxy.strip() or None
-        self._client = httpx.AsyncClient(
-            timeout=httpx.Timeout(POLL_TIMEOUT + 15, connect=10),
-            proxy=proxy,
-        )
-
-    async def close(self) -> None:
-        await self._client.aclose()
-
-    async def call(self, method: str, **params):
-        response = await self._client.post(f"{self._base}/{method}", json=params)
-        try:
-            data = response.json()
-        except ValueError as exc:
-            raise TelegramAPIError(
-                f"{method}: некорректный ответ HTTP {response.status_code}"
-            ) from exc
-        if not data.get("ok"):
-            raise TelegramAPIError(
-                f"{method}: {data.get('description', 'неизвестная ошибка')}"
-            )
-        return data.get("result")
-
-    async def get_updates(self, offset: int) -> list[dict]:
-        result = await self.call(
-            "getUpdates",
-            offset=offset,
-            timeout=POLL_TIMEOUT,
-            allowed_updates=["message"],
-        )
-        return result or []
-
-    async def send_message(self, chat_id: int, text: str) -> None:
-        await self.call(
-            "send_message",
-            chat_id=chat_id,
-            text=text,
-            parse_mode="HTML",
-            disable_web_page_preview=True,
-        )
-
-    async def delete_webhook(self) -> None:
-        # Polling и webhook взаимоисключающи. Если webhook когда-то включали,
-        # getUpdates будет молча возвращать пустоту.
-        await self.call("deleteWebhook", drop_pending_updates=False)
-
-    async def set_my_commands(self) -> None:
-        await self.call("setMyCommands", commands=COMMANDS)
 
 
 def _parse_command(text: str) -> tuple[str, str]:
@@ -373,7 +280,10 @@ async def _handle_status(api: TelegramAPI, chat_id: int, telegram_id: int) -> No
         chat_id,
         f"Аккаунт: <b>@{html.escape(user.username)}</b>\n"
         f"Оценок в профиле: {int(ratings or 0)}\n"
-        f"{_format_subscription(user)}",
+        f"{_format_subscription(user)}\n"
+        "Уведомления: "
+        f"{'включены' if user.telegram_notifications else 'выключены'} "
+        "(переключаются в профиле на сайте).",
     )
 
 
@@ -538,6 +448,46 @@ async def _handle_update(api: TelegramAPI, update: dict) -> None:
             logger.exception("Не удалось отправить сообщение об ошибке")
 
 
+async def _notify_expiring_subscriptions() -> int:
+    """
+    Находит подписки, которым осталось не больше трёх дней, и шлёт напоминание.
+
+    Повторные запуски безопасны: `notify_subscription_expiry` использует
+    dedupe-ключ по пользователю и дате окончания. Если человек продлит
+    подписку, у нового периода будет свой ключ.
+    """
+    now = utcnow()
+    async with AsyncSessionLocal() as db:
+        users = (
+            await db.execute(
+                select(User).where(
+                    User.telegram_id.is_not(None),
+                    User.telegram_notifications.is_(True),
+                    User.subscription_until.is_not(None),
+                    User.subscription_until > now,
+                    User.subscription_until <= now + EXPIRY_WINDOW,
+                )
+            )
+        ).scalars().all()
+
+    for user in users:
+        if user.subscription_until is not None:
+            await notify_subscription_expiry(user, user.subscription_until)
+    return len(users)
+
+
+async def _expiry_loop() -> None:
+    """Фоновая задача polling-процесса: раз в час проверяет окончание подписок."""
+    while True:
+        try:
+            count = await _notify_expiring_subscriptions()
+            if count:
+                logger.info("Проверено подписок в окне 3 дней: %s", count)
+        except Exception:  # pragma: no cover - защита фоновой задачи
+            logger.exception("Ошибка проверки окончания подписок")
+        await asyncio.sleep(EXPIRY_CHECK_INTERVAL)
+
+
 async def run_bot() -> int:
     if not settings.telegram_bot_token.strip():
         print(
@@ -563,11 +513,18 @@ async def run_bot() -> int:
     install_dns_override()
     await init_db()
 
-    api = TelegramAPI(settings.telegram_bot_token, settings.telegram_api_base)
+    api = TelegramAPI(
+        settings.telegram_bot_token,
+        settings.telegram_api_base,
+        timeout=POLL_TIMEOUT + 15,
+        connect_timeout=10,
+        poll_timeout=POLL_TIMEOUT,
+    )
+    expiry_task = asyncio.create_task(_expiry_loop())
     try:
         try:
             await api.delete_webhook()
-            await api.set_my_commands()
+            await api.set_my_commands(COMMANDS)
         except (httpx.HTTPError, TelegramAPIError) as exc:
             logger.warning("Не удалось подготовить бота: %s", _redact(str(exc)))
 
@@ -589,6 +546,9 @@ async def run_bot() -> int:
                 except Exception:  # pragma: no cover - защита polling-цикла
                     logger.exception("Ошибка обработки update %s", update_id)
     finally:
+        expiry_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await expiry_task
         await api.close()
 
 

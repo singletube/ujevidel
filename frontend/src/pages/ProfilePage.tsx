@@ -218,6 +218,31 @@ export function ProfilePage({ user, onLogout, onOpenAdmin }: ProfilePageProps) {
     }
   }
 
+  const handleTelegramNotifications = async (enabled: boolean) => {
+    setTelegramBusy(true)
+    setTelegramMsg(null)
+    try {
+      const res = await api.updateTelegramSettings(enabled)
+      setTelegram(res)
+      setTelegramMsg({
+        ok: true,
+        text: enabled
+          ? 'Уведомления включены'
+          : 'Уведомления выключены',
+      })
+    } catch (err) {
+      setTelegramMsg({
+        ok: false,
+        text:
+          err instanceof Error
+            ? err.message
+            : 'Не удалось изменить настройки уведомлений',
+      })
+    } finally {
+      setTelegramBusy(false)
+    }
+  }
+
   const copyTelegramLink = async () => {
     if (!telegramLink) return
     try {
@@ -624,6 +649,43 @@ export function ProfilePage({ user, onLogout, onOpenAdmin }: ProfilePageProps) {
               <code className="text-zinc-300">/random</code> и{' '}
               <code className="text-zinc-300">/status</code>.
             </p>
+
+            <div className="rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2.5 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-zinc-200">
+                  Уведомления
+                </div>
+                <div className="text-[10px] text-zinc-500">
+                  Мэтч в паре, бонус за друга и окончание подписки
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={telegram.notifications_enabled}
+                aria-label="Уведомления в Telegram"
+                disabled={telegramBusy}
+                onClick={() =>
+                  void handleTelegramNotifications(
+                    !telegram.notifications_enabled
+                  )
+                }
+                className={`relative w-11 h-6 rounded-full shrink-0 transition-colors disabled:opacity-50 ${
+                  telegram.notifications_enabled
+                    ? 'bg-sky-500'
+                    : 'bg-zinc-700'
+                }`}
+              >
+                <span
+                  className={`absolute top-0.5 left-0.5 w-5 h-5 rounded-full bg-white shadow transition-transform ${
+                    telegram.notifications_enabled
+                      ? 'translate-x-5'
+                      : 'translate-x-0'
+                  }`}
+                />
+              </button>
+            </div>
+
             <button
               type="button"
               disabled={telegramBusy}
@@ -638,7 +700,8 @@ export function ProfilePage({ user, onLogout, onOpenAdmin }: ProfilePageProps) {
           <div className="space-y-3">
             <p className="text-xs text-zinc-400">
               Привяжите Telegram, чтобы получать персональные рекомендации прямо
-              в чате: подбор по вайбу, случайный фильм и статус подписки.
+              в чате: подбор по вайбу, случайный фильм и статус подписки. После
+              привязки можно включить уведомления о паре, бонусе и подписке.
             </p>
             <button
               type="button"

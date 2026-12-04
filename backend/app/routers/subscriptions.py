@@ -1,4 +1,12 @@
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    HTTPException,
+    Query,
+    Request,
+    status,
+)
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -6,6 +14,7 @@ from app.auth import get_current_user
 from app.config import settings
 from app.database import get_db
 from app.models import SubscriptionCode, SubscriptionEvent, User
+from app.notifications import notify_referral_bonus
 from app.rate_limit import AttemptLimit, enforce_attempt_limits
 from app.referrals import reward_referral_on_activation
 from app.schemas import (
@@ -95,6 +104,7 @@ async def get_subscription_history(
 async def activate_subscription_code(
     payload: SubscriptionActivateRequest,
     request: Request,
+    background_tasks: BackgroundTasks,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -212,6 +222,22 @@ async def activate_subscription_code(
 
     await db.commit()
     await db.refresh(current_user)
+
+    # Уведомления шлём после коммита и не в запросной транзакции: сбой
+    # Telegram не должен откатывать активацию или задерживать ответ.
+    if (
+        reward.referral_id is not None
+        and reward.referrer_id is not None
+        and (reward.referred_seconds > 0 or reward.referrer_seconds > 0)
+    ):
+        background_tasks.add_task(
+            notify_referral_bonus,
+            reward.referral_id,
+            reward.referrer_id,
+            current_user.id,
+            reward.referred_seconds,
+            reward.referrer_seconds,
+        )
 
     return SubscriptionActivateResponse(
         message=f"Подписка активирована: {plan_label(subscription_code.plan)}",

@@ -172,9 +172,10 @@ async def consume_link_token(
 
 
 async def unlink_user(db: AsyncSession, user: User) -> User:
-    """Отвязывает Telegram от аккаунта."""
+    """Отвязывает Telegram и выключает уведомления: слать их больше некуда."""
     user.telegram_id = None
     user.telegram_username = None
+    user.telegram_notifications = False
     await db.commit()
     await db.refresh(user)
     return user

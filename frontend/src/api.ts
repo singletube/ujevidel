@@ -363,6 +363,12 @@ export const api = {
   createTelegramLink: () =>
     request<TelegramLink>('/api/telegram/link', { method: 'POST' }),
 
+  updateTelegramSettings: (notificationsEnabled: boolean) =>
+    request<TelegramStatus>('/api/telegram/settings', {
+      method: 'PATCH',
+      body: JSON.stringify({ notifications_enabled: notificationsEnabled }),
+    }),
+
   unlinkTelegram: () =>
     request<TelegramStatus>('/api/telegram/link', { method: 'DELETE' }),
 

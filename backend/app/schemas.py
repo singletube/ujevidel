@@ -238,6 +238,12 @@ class TelegramStatusOut(BaseModel):
     linked: bool
     telegram_id: int | None = None
     telegram_username: str | None = None
+    # Явное согласие на уведомления. Не зависит от факта привязки.
+    notifications_enabled: bool = False
+
+
+class TelegramSettingsRequest(BaseModel):
+    notifications_enabled: bool
 
 
 class TelegramLinkOut(BaseModel):

@@ -151,6 +151,13 @@ async def init_db() -> None:
         await conn.execute(
             text(
                 "ALTER TABLE users "
+                "ADD COLUMN IF NOT EXISTS telegram_notifications "
+                "BOOLEAN NOT NULL DEFAULT FALSE"
+            )
+        )
+        await conn.execute(
+            text(
+                "ALTER TABLE users "
                 "ADD COLUMN IF NOT EXISTS referral_code VARCHAR(24)"
             )
         )

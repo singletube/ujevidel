@@ -139,6 +139,7 @@ export interface TelegramStatus {
   linked: boolean
   telegram_id?: number | null
   telegram_username?: string | null
+  notifications_enabled: boolean
 }
 
 export interface TelegramLink {

@@ -60,6 +60,7 @@ class ReferralReward:
     referred_seconds: int = 0
     referrer_seconds: int = 0
     referrer_id: int | None = None
+    referral_id: int | None = None
 
     @property
     def referred_days(self) -> int:
@@ -296,6 +297,7 @@ async def reward_referral_on_activation(
         referred_seconds=referred_bonus,
         referrer_seconds=referrer_bonus,
         referrer_id=referrer.id,
+        referral_id=referral.id,
     )
 
 

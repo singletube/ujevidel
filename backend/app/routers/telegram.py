@@ -4,7 +4,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth import get_current_user
 from app.database import get_db
 from app.models import User
-from app.schemas import TelegramLinkOut, TelegramStatusOut
+from app.schemas import (
+    TelegramLinkOut,
+    TelegramSettingsRequest,
+    TelegramStatusOut,
+)
 from app.telegram import (
     TelegramNotConfigured,
     bot_configured,
@@ -23,12 +27,36 @@ def _status(user: User) -> TelegramStatusOut:
         linked=user.telegram_id is not None,
         telegram_id=user.telegram_id,
         telegram_username=user.telegram_username,
+        notifications_enabled=user.telegram_notifications,
     )
 
 
 @router.get("/status", response_model=TelegramStatusOut)
 async def get_telegram_status(current_user: User = Depends(get_current_user)):
     """Статус привязки Telegram для профиля."""
+    return _status(current_user)
+
+
+@router.patch("/settings", response_model=TelegramStatusOut)
+async def update_telegram_settings(
+    payload: TelegramSettingsRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Включает или выключает уведомления.
+
+    Включить их без привязки нельзя: иначе пользователь ждал бы сообщений,
+    которые физически некуда отправить.
+    """
+    if payload.notifications_enabled and current_user.telegram_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Сначала привяжите Telegram",
+        )
+    current_user.telegram_notifications = payload.notifications_enabled
+    await db.commit()
+    await db.refresh(current_user)
     return _status(current_user)
 
 
