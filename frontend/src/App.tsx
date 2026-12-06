@@ -239,7 +239,7 @@ export function App() {
   const navItems: { id: Tab; label: string; icon: typeof Layers }[] = [
     { id: 'swipe', label: 'Оценить', icon: Layers },
     { id: 'discover', label: 'Подобрать', icon: Compass },
-    { id: 'team', label: 'Тима', icon: Users },
+    { id: 'team', label: 'Братва', icon: Users },
     { id: 'pair', label: 'Пара', icon: Heart },
     { id: 'profile', label: 'Профиль', icon: UserIcon },
   ]

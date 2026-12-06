@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react'
 import { motion } from 'framer-motion'
 import {
-  Brain,
   CheckCircle2,
   Copy,
   Crown,
@@ -9,11 +8,10 @@ import {
   KeyRound,
   LogOut,
   Pencil,
-  RefreshCw,
   Search,
   Shield,
 } from 'lucide-react'
-import { api, ApiError } from '../api'
+import { api } from '../api'
 import { EditRatingModal } from '../components/EditRatingModal'
 import { FavoriteActorsCard } from '../components/FavoriteActorsCard'
 import { getMoviePosterCandidates } from '../components/MoviePosterArt'
@@ -22,7 +20,6 @@ import {
   type ReferralInfo,
   type SubscriptionEvent,
   type SubscriptionStatus,
-  type TasteProfile,
   type User,
 } from '../types'
 
@@ -54,7 +51,6 @@ function formatRemaining(seconds: number): string {
 }
 
 export function ProfilePage({ user, onLogout, onOpenAdmin }: ProfilePageProps) {
-  const [profile, setProfile] = useState<TasteProfile | null>(null)
   const [collection, setCollection] = useState<CollectionItem[]>([])
   const [subscription, setSubscription] = useState<SubscriptionStatus | null>(null)
   const [subscriptionHistory, setSubscriptionHistory] = useState<SubscriptionEvent[]>([])
@@ -67,8 +63,6 @@ export function ProfilePage({ user, onLogout, onOpenAdmin }: ProfilePageProps) {
   const [tab, setTab] = useState<'watched' | 'watchlist' | 'not_watched'>('watched')
   const [filterText, setFilterText] = useState('')
   const [editingItem, setEditingItem] = useState<CollectionItem | null>(null)
-  const [retrainMsg, setRetrainMsg] = useState<string | null>(null)
-  const [training, setTraining] = useState(false)
   const [referral, setReferral] = useState<ReferralInfo | null>(null)
   const [referralInput, setReferralInput] = useState('')
   const [referralBusy, setReferralBusy] = useState(false)
@@ -78,14 +72,12 @@ export function ProfilePage({ user, onLogout, onOpenAdmin }: ProfilePageProps) {
   } | null>(null)
 
   const loadData = async () => {
-    const [p, col, sub, hist, ref] = await Promise.all([
-      api.getTasteProfile(),
+    const [col, sub, hist, ref] = await Promise.all([
       api.getCollection(),
       api.getSubscriptionStatus(),
       api.getSubscriptionHistory(),
       api.getReferralInfo(),
     ])
-    setProfile(p)
     setCollection(col)
     setSubscription(sub)
     setSubscriptionHistory(hist)
@@ -127,28 +119,6 @@ export function ProfilePage({ user, onLogout, onOpenAdmin }: ProfilePageProps) {
       })
     } finally {
       setActivating(false)
-    }
-  }
-
-  const handleRetrain = async () => {
-    setTraining(true)
-    setRetrainMsg(null)
-    try {
-      const res = await api.retrainModel()
-      setRetrainMsg(
-        `Модель обновлена (${res.device}), loss=${res.final_loss}, фильмов: ${res.movies_updated}`
-      )
-      await loadData()
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 403) {
-        setRetrainMsg('Дообучение модели доступно по активной подписке')
-      } else {
-        setRetrainMsg(
-          err instanceof Error ? err.message : 'Не удалось обучить модель'
-        )
-      }
-    } finally {
-      setTraining(false)
     }
   }
 
@@ -510,79 +480,6 @@ export function ProfilePage({ user, onLogout, onOpenAdmin }: ProfilePageProps) {
           </>
         )}
       </div>
-
-      {profile && (
-        <div className="glass-card p-5 space-y-4">
-          <div className="flex items-center justify-between gap-2">
-            <h3 className="text-sm font-bold text-white flex items-center gap-2">
-              <Brain className="w-4 h-4 text-indigo-400" />
-              Нейросеть вкуса (PyTorch Two-Tower)
-            </h3>
-            <button
-              type="button"
-              disabled={training}
-              onClick={() => void handleRetrain()}
-              className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${training ? 'animate-spin' : ''}`} />
-              {training ? 'Обучаем...' : 'Дообучить'}
-            </button>
-          </div>
-
-          {retrainMsg && (
-            <p className="text-xs text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 rounded-xl px-3 py-2">
-              {retrainMsg}
-            </p>
-          )}
-
-          <div className="grid grid-cols-3 gap-2 text-center">
-            <div className="rounded-2xl bg-zinc-950 border border-zinc-800 p-3">
-              <div className="text-xl font-extrabold text-white">{profile.total_watched}</div>
-              <div className="text-[11px] text-zinc-400">Просмотрено</div>
-            </div>
-            <div className="rounded-2xl bg-zinc-950 border border-zinc-800 p-3">
-              <div className="text-xl font-extrabold text-amber-300">{profile.total_watchlist}</div>
-              <div className="text-[11px] text-zinc-400">Буду смотреть</div>
-            </div>
-            <div className="rounded-2xl bg-zinc-950 border border-zinc-800 p-3">
-              <div className="text-xl font-extrabold text-indigo-300">
-                {profile.avg_score ?? '—'}
-              </div>
-              <div className="text-[11px] text-zinc-400">Средний балл</div>
-            </div>
-          </div>
-
-          <div className="text-[11px] text-zinc-500">
-            Статус модели: {profile.neural_model_ready ? 'Обучена' : 'Базовый режим'} • Устройство: {profile.device}
-          </div>
-
-          {profile.top_directors.length > 0 && (
-            <div>
-              <div className="text-xs font-semibold text-zinc-300 mb-1.5">Любимые режиссеры</div>
-              <div className="flex flex-wrap gap-1.5">
-                {profile.top_directors.map((d) => (
-                  <span key={d.name} className="px-2.5 py-1 rounded-lg bg-zinc-800 text-zinc-200 text-xs">
-                    {d.name}
-                  </span>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {profile.top_cinematographers.length > 0 && (
-            <div>
-              <div className="text-xs font-semibold text-zinc-300 mb-1.5">Любимые операторы</div>
-              <div className="flex flex-wrap gap-1.5">
-                {profile.top_cinematographers.map((c) => (
-                  <span key={c.name} className="px-2.5 py-1 rounded-lg bg-zinc-800 text-zinc-200 text-xs">
-                    {c.name}
-                  </span>
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
-      )}
 
       <FavoriteActorsCard />
 

@@ -81,7 +81,7 @@ export function DiscoverPage({ onOpenSubscription }: DiscoverPageProps) {
           </h2>
           <p className="text-sm text-zinc-400 max-w-md mx-auto">
             Вайб-поиск и персональные рекомендации открываются с активной
-            подпиской. Оценки, колода и «Тима» остаются бесплатными.
+            подпиской. Оценки, колода и «Братва» остаются бесплатными.
           </p>
           <button
             type="button"

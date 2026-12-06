@@ -147,7 +147,7 @@ export function TeamPage({ currentUser, initialCode, onCodeConsumed }: TeamPageP
         <div className="rounded-3xl border border-zinc-800 bg-zinc-900/80 p-5 space-y-4">
           <div className="flex items-center gap-2.5">
             <Users className="w-5 h-5 text-pink-400" />
-            <h2 className="text-lg font-bold text-white">Собрать тиму на фильм</h2>
+            <h2 className="text-lg font-bold text-white">Собрать братву на фильм</h2>
           </div>
           <p className="text-xs text-zinc-400">
             Создайте комнату и скиньте код друзьям. Алгоритм <b>Least Misery</b> подберет фильмы,
@@ -279,7 +279,7 @@ export function TeamPage({ currentUser, initialCode, onCodeConsumed }: TeamPageP
         <div className="rounded-3xl border-2 border-emerald-500/60 bg-emerald-950/20 p-5 space-y-3">
           <div className="flex items-center gap-2 text-emerald-300 font-bold text-base">
             <PartyPopper className="w-5 h-5" />
-            Мэтч! Вся тима выбрала фильм на вечер:
+            Мэтч! Вся братва выбрала фильм на вечер:
           </div>
           <MoviePosterArt movie={team.matched_movie} />
           <p className="text-xs text-zinc-300">{team.matched_movie.overview}</p>
