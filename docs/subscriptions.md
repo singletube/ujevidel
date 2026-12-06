@@ -25,6 +25,7 @@
 |---|---|---|
 | `hour` | 1 час | 3 600 с |
 | `day` | 1 день | 86 400 с |
+| `week` | 1 неделя | 7 дней |
 | `month` | 1 месяц | 30 дней |
 | `quarter` | 3 месяца | 90 дней |
 | `year` | 1 год | 365 дней |
@@ -205,7 +206,8 @@ reverse-proxy, настройте на нём проброс реального 
 ```json
 [
   { "key": "hour", "label": "1 час", "duration_seconds": 3600 },
-  { "key": "day", "label": "1 день", "duration_seconds": 86400 }
+  { "key": "day", "label": "1 день", "duration_seconds": 86400 },
+  { "key": "week", "label": "1 неделя", "duration_seconds": 604800 }
 ]
 ```
 

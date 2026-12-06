@@ -1,21 +1,229 @@
 import { useEffect, useState } from 'react'
-import { AnimatePresence, motion, type PanInfo } from 'framer-motion'
-import { Bookmark, EyeOff, KeyRound, Pencil, RotateCcw, Search, ThumbsDown, ThumbsUp, X } from 'lucide-react'
+import {
+  AnimatePresence,
+  motion,
+  useMotionValue,
+  useTransform,
+  type PanInfo,
+} from 'framer-motion'
+import {
+  Bookmark,
+  EyeOff,
+  KeyRound,
+  Pencil,
+  RotateCcw,
+  Search,
+  Sparkles,
+  ThumbsDown,
+  ThumbsUp,
+  X,
+} from 'lucide-react'
 import { api } from '../api'
-import { CriteriaSheet } from '../components/CriteriaSheet'
 import { EditRatingModal } from '../components/EditRatingModal'
 import { MoviePosterArt } from '../components/MoviePosterArt'
 import type { Movie, UserRating } from '../types'
+
+interface DeckCardProps {
+  movie: Movie
+  onAction: (
+    status: 'watched' | 'watchlist' | 'not_watched',
+    quickVerdict?: 'like' | 'dislike',
+    score?: number
+  ) => void
+}
+
+function DeckCard({ movie, onAction }: DeckCardProps) {
+  const x = useMotionValue(0)
+  const rotate = useTransform(x, [-260, 260], [-13, 13])
+  const likeOpacity = useTransform(x, [40, 170], [0, 1])
+  const nopeOpacity = useTransform(x, [-170, -40], [1, 0])
+
+  const handleDragEnd = (_: unknown, info: PanInfo) => {
+    if (info.offset.x > 110) {
+      onAction('watched', 'like')
+    } else if (info.offset.x < -110) {
+      onAction('watched', 'dislike')
+    } else if (info.offset.y < -110) {
+      onAction('watchlist')
+    }
+  }
+
+  return (
+    <motion.div
+      key={movie.id}
+      drag
+      dragConstraints={{ left: 0, right: 0, top: 0, bottom: 0 }}
+      dragElastic={0.5}
+      style={{ x, rotate }}
+      onDragEnd={handleDragEnd}
+      initial={{ scale: 0.94, opacity: 0, y: 24 }}
+      animate={{ scale: 1, opacity: 1, y: 0 }}
+      exit={{ opacity: 0, scale: 0.9, transition: { duration: 0.18 } }}
+      transition={{ type: 'spring', stiffness: 260, damping: 26 }}
+      className="relative rounded-[2rem] border border-white/10 bg-zinc-900/70 backdrop-blur-xl p-4 sm:p-5 shadow-2xl shadow-indigo-950/40 cursor-grab active:cursor-grabbing select-none"
+    >
+      {/* Подсказки при свайпе */}
+      <motion.div
+        style={{ opacity: likeOpacity }}
+        className="pointer-events-none absolute top-7 left-6 z-20 rotate-[-14deg] px-4 py-1.5 rounded-xl border-2 border-emerald-400 text-emerald-300 font-black tracking-widest text-lg"
+      >
+        ЛАЙК
+      </motion.div>
+      <motion.div
+        style={{ opacity: nopeOpacity }}
+        className="pointer-events-none absolute top-7 right-6 z-20 rotate-[14deg] px-4 py-1.5 rounded-xl border-2 border-rose-400 text-rose-300 font-black tracking-widest text-lg"
+      >
+        НЕ ЗАШЛО
+      </motion.div>
+
+      {movie.recommended && (
+        <motion.div
+          initial={{ opacity: 0, y: -8 }}
+          animate={{ opacity: 1, y: 0 }}
+          className="mb-3 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-gradient-to-r from-indigo-500/25 to-pink-500/25 border border-indigo-400/40 text-indigo-200 text-xs font-bold"
+        >
+          <Sparkles className="w-3.5 h-3.5 text-pink-300" />
+          Рекомендация нейросети для вас
+        </motion.div>
+      )}
+
+      <MoviePosterArt movie={movie} large />
+
+      <div className="mt-4 space-y-3">
+        <div className="flex flex-wrap gap-1.5">
+          {movie.genres.map((g) => (
+            <span
+              key={g}
+              className="px-2.5 py-1 rounded-lg bg-white/[0.06] border border-white/10 text-zinc-200 text-[11px] font-medium"
+            >
+              {g}
+            </span>
+          ))}
+        </div>
+
+        <p className="text-sm text-zinc-300 leading-relaxed line-clamp-3">
+          {movie.overview}
+        </p>
+
+        <div className="grid grid-cols-2 gap-2 text-[11px]">
+          {movie.directors.length > 0 && (
+            <div className="rounded-xl bg-black/30 border border-white/5 px-3 py-2">
+              <span className="text-zinc-500 block">Режиссёр</span>
+              <span className="text-zinc-100 font-medium truncate block">
+                {movie.directors.join(', ')}
+              </span>
+            </div>
+          )}
+          {movie.cinematographers.length > 0 && (
+            <div className="rounded-xl bg-black/30 border border-white/5 px-3 py-2">
+              <span className="text-zinc-500 block">Оператор</span>
+              <span className="text-zinc-100 font-medium truncate block">
+                {movie.cinematographers.join(', ')}
+              </span>
+            </div>
+          )}
+        </div>
+
+        {movie.cast_members.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] text-zinc-500">В ролях:</span>
+            {movie.cast_members.slice(0, 3).map((actor) => (
+              <span
+                key={actor}
+                className="px-2 py-0.5 rounded-md bg-black/30 border border-white/5 text-[11px] text-zinc-300"
+              >
+                {actor}
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Шкала 1-10 прямо на карточке */}
+      <div className="mt-4 pt-3 border-t border-white/10">
+        <div className="flex items-center justify-between text-[11px] text-zinc-400 mb-2">
+          <span className="font-medium text-zinc-300">Точная оценка</span>
+          <span className="text-zinc-500">Свайп: ← не зашло · → лайк</span>
+        </div>
+        <div className="grid grid-cols-10 gap-1">
+          {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((num) => (
+            <motion.button
+              key={num}
+              type="button"
+              whileTap={{ scale: 0.88 }}
+              whileHover={{ y: -2 }}
+              onClick={() =>
+                onAction('watched', num >= 7 ? 'like' : 'dislike', num)
+              }
+              className={`py-2.5 rounded-lg text-xs font-bold border transition ${
+                num >= 8
+                  ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300 hover:bg-emerald-500/25'
+                  : num <= 4
+                    ? 'bg-rose-500/10 border-rose-500/30 text-rose-300 hover:bg-rose-500/25'
+                    : 'bg-black/30 border-white/10 text-zinc-200 hover:bg-white/10'
+              }`}
+            >
+              {num}
+            </motion.button>
+          ))}
+        </div>
+      </div>
+
+      {/* Быстрые действия */}
+      <div className="grid grid-cols-4 gap-2 mt-3">
+        {[
+          {
+            label: 'Не зашло',
+            icon: ThumbsDown,
+            onClick: () => onAction('watched', 'dislike'),
+            className:
+              'bg-rose-500/15 hover:bg-rose-500/25 border-rose-500/30 text-rose-300',
+          },
+          {
+            label: 'Не видел',
+            icon: EyeOff,
+            onClick: () => onAction('not_watched'),
+            className:
+              'bg-white/5 hover:bg-white/10 border-white/10 text-zinc-300',
+          },
+          {
+            label: 'Позже',
+            icon: Bookmark,
+            onClick: () => onAction('watchlist'),
+            className:
+              'bg-amber-500/15 hover:bg-amber-500/25 border-amber-500/30 text-amber-300',
+          },
+          {
+            label: 'Лайк',
+            icon: ThumbsUp,
+            onClick: () => onAction('watched', 'like'),
+            className:
+              'bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-500/30 text-emerald-300',
+          },
+        ].map((action) => {
+          const Icon = action.icon
+          return (
+            <motion.button
+              key={action.label}
+              type="button"
+              whileTap={{ scale: 0.92 }}
+              onClick={action.onClick}
+              className={`py-3 rounded-2xl border flex flex-col items-center gap-1 text-[11px] font-semibold ${action.className}`}
+            >
+              <Icon className="w-4 h-4" />
+              {action.label}
+            </motion.button>
+          )
+        })}
+      </div>
+    </motion.div>
+  )
+}
 
 export function SwipeDeckPage() {
   const [deck, setDeck] = useState<Movie[]>([])
   const [loading, setLoading] = useState(true)
   const [search, setSearch] = useState('')
-  const [criteriaPrompt, setCriteriaPrompt] = useState<{
-    movie: Movie
-    score: number
-    sentiment: 'positive' | 'negative'
-  } | null>(null)
   const [lastRated, setLastRated] = useState<{ movie: Movie; rating: UserRating } | null>(null)
   const [editingLast, setEditingLast] = useState(false)
   const [kpConfigured, setKpConfigured] = useState<boolean>(true)
@@ -62,26 +270,21 @@ export function SwipeDeckPage() {
       })
       setLastRated({ movie, rating: res.rating })
 
-      if (res.ask_criteria_feedback && score != null) {
-        setCriteriaPrompt({
-          movie,
-          score,
-          sentiment: res.ask_criteria_feedback,
-        })
-      } else if (status === 'watchlist') {
-        showToast(`«${movie.title_ru}» добавлен в Буду смотреть`)
+      if (status === 'watchlist') {
+        showToast(`«${movie.title_ru}» добавлен в «Буду смотреть»`)
       } else if (status === 'not_watched') {
-        showToast(`Отмечено: еще не смотрел «${movie.title_ru}»`)
+        showToast(`Отмечено: ещё не смотрел «${movie.title_ru}»`)
       } else if (score != null) {
         showToast(`Оценка ${score}/10 для «${movie.title_ru}» сохранена`)
       } else {
         showToast(
           quickVerdict === 'like'
             ? `👍 «${movie.title_ru}» понравился`
-            : `👎 «${movie.title_ru}» не зашел`
+            : `👎 «${movie.title_ru}» не зашёл`
         )
       }
     } catch {
+      setDeck((prev) => [movie, ...prev])
       showToast('Не удалось сохранить оценку')
     }
 
@@ -90,35 +293,22 @@ export function SwipeDeckPage() {
     }
   }
 
-  const handleDragEnd = (_: unknown, info: PanInfo) => {
-    if (info.offset.x > 110) {
-      void handleAction('watched', 'like')
-    } else if (info.offset.x < -110) {
-      void handleAction('watched', 'dislike')
-    } else if (info.offset.y < -110) {
-      void handleAction('watchlist')
-    }
-  }
-
-  const handleSaveCriteria = async (keys: string[]) => {
-    if (!criteriaPrompt) return
-    const { movie, score, sentiment } = criteriaPrompt
-    setCriteriaPrompt(null)
-    if (keys.length === 0) return
-
-    const res = await api.rateMovie(movie.id, {
-      status: 'watched',
-      score,
-      liked_criteria: sentiment === 'positive' ? keys : [],
-      disliked_criteria: sentiment === 'negative' ? keys : [],
-    })
-    setLastRated({ movie, rating: res.rating })
-    showToast(`Критерии для «${movie.title_ru}» учтены в нейросети!`)
-  }
-
   return (
-    <div className="max-w-lg mx-auto px-3 pb-24 pt-3">
-      {/* Быстрый поиск конкретного фильма для оценки */}
+    <div className="max-w-lg mx-auto px-3 pb-24 pt-4">
+      <motion.div
+        initial={{ opacity: 0, y: -10 }}
+        animate={{ opacity: 1, y: 0 }}
+        className="mb-4"
+      >
+        <h1 className="text-2xl sm:text-3xl font-black tracking-tight text-gradient">
+          Что уже видел?
+        </h1>
+        <p className="text-xs sm:text-sm text-zinc-400 mt-1">
+          Свайпайте, ставьте оценки — и нейросеть начнёт понимать ваш вкус.
+        </p>
+      </motion.div>
+
+      {/* Быстрый поиск конкретного фильма */}
       <form
         onSubmit={(e) => {
           e.preventDefault()
@@ -126,14 +316,14 @@ export function SwipeDeckPage() {
         }}
         className="flex items-center gap-2 mb-4"
       >
-        <div className="relative flex-1">
-          <Search className="w-4 h-4 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
+        <div className="relative flex-1 group">
+          <Search className="w-4 h-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2 group-focus-within:text-indigo-300 transition" />
           <input
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Найти фильм (название, актер, режиссер)..."
-            className="w-full rounded-xl bg-zinc-900 border border-zinc-800 pl-9 pr-8 py-2 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-indigo-500"
+            placeholder="Фильм, актёр, режиссёр или «советские комедии»..."
+            className="w-full rounded-2xl bg-white/[0.04] border border-white/10 pl-10 pr-9 py-3 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-indigo-400/70 focus:bg-white/[0.07] transition"
           />
           {search && (
             <button
@@ -142,36 +332,44 @@ export function SwipeDeckPage() {
                 setSearch('')
                 void loadDeck('')
               }}
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-200"
+              className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-200"
               title="Очистить"
             >
               <X className="w-4 h-4" />
             </button>
           )}
         </div>
-        <button
+        <motion.button
+          whileTap={{ scale: 0.95 }}
           type="submit"
-          className="px-3.5 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-xs font-medium text-zinc-200"
+          className="px-4 py-3 rounded-2xl bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 text-white text-xs font-bold shadow-lg shadow-indigo-600/25"
         >
           Найти
-        </button>
+        </motion.button>
       </form>
 
-      {toast && (
-        <div className="mb-3 px-3.5 py-2 rounded-xl bg-indigo-500/15 border border-indigo-500/30 text-indigo-200 text-xs text-center font-medium">
-          {toast}
-        </div>
-      )}
+      <AnimatePresence>
+        {toast && (
+          <motion.div
+            initial={{ opacity: 0, y: -8 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -8 }}
+            className="mb-3 px-4 py-2.5 rounded-2xl bg-indigo-500/15 border border-indigo-400/30 text-indigo-100 text-xs text-center font-medium backdrop-blur"
+          >
+            {toast}
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {lastRated && (
-        <div className="mb-3 flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-zinc-900/90 border border-zinc-800 text-xs">
+        <div className="mb-3 flex items-center justify-between gap-2 px-3.5 py-2 rounded-2xl bg-white/[0.04] border border-white/10 text-xs">
           <span className="text-zinc-400 truncate">
-            Последний: <span className="text-zinc-200 font-medium">{lastRated.movie.title_ru}</span>
+            Последний: <span className="text-zinc-100 font-medium">{lastRated.movie.title_ru}</span>
           </span>
           <button
             type="button"
             onClick={() => setEditingLast(true)}
-            className="shrink-0 px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-indigo-300 font-medium flex items-center gap-1"
+            className="shrink-0 px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/15 text-indigo-200 font-medium flex items-center gap-1"
           >
             <Pencil className="w-3 h-3" />
             Изменить
@@ -180,30 +378,38 @@ export function SwipeDeckPage() {
       )}
 
       {loading && !currentMovie ? (
-        <div className="h-[440px] rounded-3xl border border-zinc-800 bg-zinc-900/50 animate-pulse flex items-center justify-center text-zinc-500 text-sm">
+        <div className="h-[520px] rounded-[2rem] border border-white/10 bg-white/[0.03] animate-pulse flex items-center justify-center text-zinc-500 text-sm">
           Загружаем фильмы...
         </div>
       ) : !currentMovie ? (
-        <div className="rounded-3xl border border-zinc-800 bg-zinc-900/60 p-6 flex flex-col items-center justify-center text-center space-y-4">
-          <p className="text-lg font-bold text-white">
+        <motion.div
+          initial={{ opacity: 0, scale: 0.97 }}
+          animate={{ opacity: 1, scale: 1 }}
+          className="glass-card p-7 flex flex-col items-center justify-center text-center space-y-4"
+        >
+          <div className="w-16 h-16 rounded-3xl bg-gradient-to-br from-indigo-500/30 to-pink-500/30 border border-white/10 flex items-center justify-center">
+            <Sparkles className="w-7 h-7 text-indigo-300" />
+          </div>
+          <p className="text-xl font-extrabold text-white">
             {search.trim()
-              ? `По запросу «${search}» ничего не найдено среди неоцененных`
+              ? `По запросу «${search}» ничего не найдено`
               : 'В этой колоде все фильмы размечены!'}
           </p>
-          <p className="text-sm text-zinc-400">
+          <p className="text-sm text-zinc-400 max-w-sm">
             {search.trim()
-              ? 'Возможно, фильм уже есть в вашей коллекции в Профиле, либо его еще нет в локальной базе.'
-              : 'Сбросьте поиск или перейдите во вкладку «Подобрать» — нейросеть уже готова советовать.'}
+              ? 'Возможно, фильм уже есть в вашей коллекции, либо его пока нет в локальной базе.'
+              : 'Сбросьте поиск или загляните в «Подобрать» — нейросеть уже готова советовать.'}
           </p>
 
           {search.trim() && !kpConfigured && (
-            <div className="w-full max-w-sm rounded-2xl bg-zinc-950 border border-zinc-800 p-3.5 text-left space-y-2">
+            <div className="w-full max-w-sm rounded-2xl bg-black/30 border border-white/10 p-4 text-left space-y-2">
               <div className="text-xs font-semibold text-indigo-300 flex items-center gap-1.5">
                 <KeyRound className="w-3.5 h-3.5" />
-                Подключить авто-поиск по всему Кинопоиску
+                Подключить авто-поиск по Кинопоиску
               </div>
               <p className="text-[11px] text-zinc-400">
-                Вставьте бесплатный ключ с kinopoiskapiunofficial.tech, чтобы искать любые редкие фильмы автоматически:
+                Вставьте бесплатный ключ с kinopoiskapiunofficial.tech, чтобы
+                находить редкие фильмы автоматически.
               </p>
               <div className="flex gap-1.5">
                 <input
@@ -211,7 +417,7 @@ export function SwipeDeckPage() {
                   value={kpKeyInput}
                   onChange={(e) => setKpKeyInput(e.target.value)}
                   placeholder="API ключ..."
-                  className="flex-1 rounded-lg bg-zinc-900 border border-zinc-800 px-2.5 py-1.5 text-xs text-white"
+                  className="flex-1 rounded-xl bg-white/5 border border-white/10 px-3 py-2 text-xs text-white"
                 />
                 <button
                   type="button"
@@ -225,7 +431,7 @@ export function SwipeDeckPage() {
                       setKpKeyError(err instanceof Error ? err.message : 'Ошибка ключа')
                     }
                   }}
-                  className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold"
+                  className="px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold"
                 >
                   Сохранить
                 </button>
@@ -240,150 +446,20 @@ export function SwipeDeckPage() {
               setSearch('')
               void loadDeck('')
             }}
-            className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-semibold flex items-center gap-2"
+            className="px-5 py-3 rounded-2xl bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 text-white text-sm font-bold flex items-center gap-2 shadow-lg shadow-indigo-600/25"
           >
             <RotateCcw className="w-4 h-4" />
             Обновить колоду
           </button>
-        </div>
+        </motion.div>
       ) : (
-        <AnimatePresence mode="wait">
-          <motion.div
+        <AnimatePresence mode="popLayout">
+          <DeckCard
             key={currentMovie.id}
-            drag="x"
-            dragConstraints={{ left: 0, right: 0 }}
-            dragElastic={0.45}
-            onDragEnd={handleDragEnd}
-            initial={{ scale: 0.96, opacity: 0 }}
-            animate={{ scale: 1, opacity: 1 }}
-            exit={{ opacity: 0, scale: 0.94 }}
-            className="rounded-3xl border border-zinc-800 bg-zinc-900/90 p-4 shadow-2xl cursor-grab active:cursor-grabbing"
-          >
-            <MoviePosterArt movie={currentMovie} />
-
-            <div className="mt-3.5 space-y-2.5">
-              <div className="flex flex-wrap gap-1.5">
-                {currentMovie.genres.map((g) => (
-                  <span
-                    key={g}
-                    className="px-2 py-0.5 rounded-md bg-zinc-800 text-zinc-300 text-[11px] font-medium"
-                  >
-                    {g}
-                  </span>
-                ))}
-              </div>
-
-              <p className="text-xs sm:text-sm text-zinc-300 leading-relaxed line-clamp-3">
-                {currentMovie.overview}
-              </p>
-
-              <div className="grid grid-cols-2 gap-2 pt-1 text-[11px] text-zinc-400">
-                {currentMovie.directors.length > 0 && (
-                  <div className="rounded-xl bg-zinc-950/70 border border-zinc-800/70 px-2.5 py-1.5">
-                    <span className="text-zinc-500 block">Режиссер</span>
-                    <span className="text-zinc-200 font-medium truncate block">
-                      {currentMovie.directors.join(', ')}
-                    </span>
-                  </div>
-                )}
-                {currentMovie.cinematographers.length > 0 && (
-                  <div className="rounded-xl bg-zinc-950/70 border border-zinc-800/70 px-2.5 py-1.5">
-                    <span className="text-zinc-500 block">Оператор</span>
-                    <span className="text-zinc-200 font-medium truncate block">
-                      {currentMovie.cinematographers.join(', ')}
-                    </span>
-                  </div>
-                )}
-              </div>
-
-              {currentMovie.cast_members.length > 0 && (
-                <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                  <span className="text-[11px] text-zinc-500">В главных ролях:</span>
-                  {currentMovie.cast_members.slice(0, 3).map((actor) => (
-                    <span
-                      key={actor}
-                      className="px-2 py-0.5 rounded-md bg-zinc-950 border border-zinc-800 text-[11px] text-zinc-300"
-                    >
-                      🎭 {actor}
-                    </span>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            {/* Шкала 1-10 прямо на том же экране */}
-            <div className="mt-4 pt-3 border-t border-zinc-800">
-              <div className="flex items-center justify-between text-[11px] text-zinc-400 mb-2">
-                <span>Точная оценка (1–10)</span>
-                <span className="text-zinc-500">Свайп: ← не зашло | → лайк</span>
-              </div>
-              <div className="grid grid-cols-10 gap-1">
-                {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((num) => (
-                  <button
-                    key={num}
-                    type="button"
-                    onClick={() => void handleAction('watched', num >= 7 ? 'like' : 'dislike', num)}
-                    className={`py-2 rounded-lg text-xs font-bold border transition ${
-                      num >= 8
-                        ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300 hover:bg-emerald-500/25'
-                        : num <= 4
-                          ? 'bg-rose-500/10 border-rose-500/30 text-rose-300 hover:bg-rose-500/25'
-                          : 'bg-zinc-950 border-zinc-800 text-zinc-200 hover:bg-zinc-800'
-                    }`}
-                  >
-                    {num}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Быстрые кнопки действий */}
-            <div className="grid grid-cols-4 gap-2 mt-3">
-              <button
-                type="button"
-                onClick={() => void handleAction('watched', 'dislike')}
-                className="py-2.5 rounded-2xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-300 flex flex-col items-center gap-1 text-[11px] font-semibold"
-              >
-                <ThumbsDown className="w-4 h-4" />
-                Не зашло
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleAction('not_watched')}
-                className="py-2.5 rounded-2xl bg-zinc-800/80 hover:bg-zinc-700 border border-zinc-700 text-zinc-300 flex flex-col items-center gap-1 text-[11px] font-semibold"
-              >
-                <EyeOff className="w-4 h-4" />
-                Не видел
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleAction('watchlist')}
-                className="py-2.5 rounded-2xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-300 flex flex-col items-center gap-1 text-[11px] font-semibold"
-              >
-                <Bookmark className="w-4 h-4" />
-                Позже
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleAction('watched', 'like')}
-                className="py-2.5 rounded-2xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 flex flex-col items-center gap-1 text-[11px] font-semibold"
-              >
-                <ThumbsUp className="w-4 h-4" />
-                Лайк
-              </button>
-            </div>
-          </motion.div>
+            movie={currentMovie}
+            onAction={handleAction}
+          />
         </AnimatePresence>
-      )}
-
-      {criteriaPrompt && (
-        <CriteriaSheet
-          movie={criteriaPrompt.movie}
-          score={criteriaPrompt.score}
-          sentiment={criteriaPrompt.sentiment}
-          onSave={(keys) => void handleSaveCriteria(keys)}
-          onSkip={() => setCriteriaPrompt(null)}
-        />
       )}
 
       {editingLast && lastRated && (
@@ -400,7 +476,7 @@ export function SwipeDeckPage() {
             setLastRated(null)
             setEditingLast(false)
             setDeck((prev) => [restored, ...prev])
-            showToast(`«${restored.title_ru}» возвращен в колоду`)
+            showToast(`«${restored.title_ru}» возвращён в колоду`)
           }}
           onClose={() => setEditingLast(false)}
         />

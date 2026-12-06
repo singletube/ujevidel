@@ -203,6 +203,7 @@ export interface Movie {
   kp_rating?: number | null
   kp_votes?: number | null
   criteria_profile: Record<string, number>
+  recommended?: boolean
 }
 
 export interface UserRating {

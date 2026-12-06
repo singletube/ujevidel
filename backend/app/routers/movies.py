@@ -153,6 +153,8 @@ async def get_rating_deck(
     Возвращает стопку фильмов, которые пользователь еще не оценивал и не отмечал.
     При передаче search используется умный нечеткий поиск (устойчивый к ё/е, падежам и перестановке слов),
     а при малом числе совпадений — авто-импорт из API Кинопоиска (если задан ключ).
+    В обычной колоде каждый третий фильм — рекомендация нейросети: оценивать
+    то, что система уже считает подходящим, полезнее для обучения вкуса.
     """
     rated_res = await db.execute(
         select(UserRating.movie_id).where(UserRating.user_id == current_user.id)
@@ -189,8 +191,60 @@ async def get_rating_deck(
     )
 
     result = await db.execute(stmt)
-    movies = result.scalars().all()
-    return [MovieOut.model_validate(m) for m in movies]
+    base = [MovieOut.model_validate(m) for m in result.scalars().all()]
+
+    recommended: list[MovieOut] = []
+    try:
+        # Импорт тяжёлый (torch/модели), поэтому не тянем его на старте API.
+        from ml.recommender import recommend_for_user
+
+        items = await recommend_for_user(
+            db,
+            current_user.id,
+            limit=max(3, limit // 3 + 2),
+        )
+        for item in items:
+            movie = item.movie
+            if movie.id in rated_ids:
+                continue
+            movie.recommended = True
+            recommended.append(movie)
+    except Exception:
+        # Рекомендации — приятный бонус к колоде, а не условие её работы.
+        recommended = []
+
+    return _mix_deck(base, recommended, limit)
+
+
+def _mix_deck(
+    base: list[MovieOut],
+    recommended: list[MovieOut],
+    limit: int,
+) -> list[MovieOut]:
+    """Каждый третий слот отдаёт рекомендации, остальные — обычной колоде."""
+    base_iter = iter(base)
+    rec_iter = iter(recommended)
+    seen: set[int] = set()
+    result: list[MovieOut] = []
+
+    for index in range(limit):
+        prefer_rec = (index + 1) % 3 == 0
+        pools = (rec_iter, base_iter) if prefer_rec else (base_iter, rec_iter)
+        picked: MovieOut | None = None
+        for pool in pools:
+            for movie in pool:
+                if movie.id not in seen:
+                    picked = movie
+                    break
+            if picked is not None:
+                break
+        if picked is None:
+            break
+        seen.add(picked.id)
+        result.append(picked)
+
+    return result
+
 
 
 class KpKeyRequest(BaseModel):

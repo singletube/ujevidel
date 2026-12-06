@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { motion } from 'framer-motion'
 import {
   Brain,
   CheckCircle2,
@@ -15,10 +16,8 @@ import {
 import { api, ApiError } from '../api'
 import { EditRatingModal } from '../components/EditRatingModal'
 import { FavoriteActorsCard } from '../components/FavoriteActorsCard'
-import { HistoryImportCard } from '../components/HistoryImportCard'
 import { getMoviePosterCandidates } from '../components/MoviePosterArt'
 import {
-  CRITERIA_OPTIONS,
   type CollectionItem,
   type ReferralInfo,
   type SubscriptionEvent,
@@ -32,8 +31,6 @@ interface ProfilePageProps {
   onLogout: () => void
   onOpenAdmin?: () => void
 }
-
-const CRITERIA_MAP = Object.fromEntries(CRITERIA_OPTIONS.map((c) => [c.key, c]))
 
 function formatUntil(iso: string | null | undefined): string {
   if (!iso) return '—'
@@ -200,17 +197,26 @@ export function ProfilePage({ user, onLogout, onOpenAdmin }: ProfilePageProps) {
   })
 
   return (
-    <div className="max-w-2xl mx-auto px-3 pb-24 pt-3 space-y-4">
-      <div className="rounded-3xl border border-zinc-800 bg-zinc-900/80 p-5 flex items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <div
-            className="w-12 h-12 rounded-2xl flex items-center justify-center text-white font-bold text-lg"
-            style={{ backgroundColor: user.avatar_color }}
-          >
-            {user.display_name.slice(0, 1).toUpperCase()}
+    <motion.div
+      initial={{ opacity: 0, y: 18 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.45, ease: 'easeOut' }}
+      className="max-w-2xl mx-auto px-3 pb-24 pt-3 space-y-4"
+    >
+      <div className="glass-card p-5 flex items-center justify-between gap-3 overflow-hidden relative">
+        <div className="absolute -top-20 -right-16 w-56 h-56 rounded-full bg-indigo-500/20 blur-3xl pointer-events-none" />
+        <div className="flex items-center gap-3 relative">
+          <div className="relative">
+            <div
+              className="w-14 h-14 rounded-2xl flex items-center justify-center text-white font-extrabold text-xl shadow-lg"
+              style={{ backgroundColor: user.avatar_color }}
+            >
+              {user.display_name.slice(0, 1).toUpperCase()}
+            </div>
+            <span className="absolute -bottom-1 -right-1 w-5 h-5 rounded-full bg-emerald-500 border-2 border-zinc-950" />
           </div>
           <div>
-            <h2 className="text-lg font-bold text-white">{user.display_name}</h2>
+            <h2 className="text-xl font-extrabold text-white tracking-tight">{user.display_name}</h2>
             <p className="text-xs text-zinc-400">@{user.username}</p>
           </div>
         </div>
@@ -236,7 +242,7 @@ export function ProfilePage({ user, onLogout, onOpenAdmin }: ProfilePageProps) {
         </div>
       </div>
 
-      <div className="rounded-3xl border border-zinc-800 bg-zinc-900/80 p-5 space-y-4">
+      <div className="glass-card p-5 space-y-4">
         <div className="flex items-center justify-between gap-2">
           <h3 className="text-sm font-bold text-white flex items-center gap-2">
             <Crown className="w-4 h-4 text-amber-400" />
@@ -265,8 +271,8 @@ export function ProfilePage({ user, onLogout, onOpenAdmin }: ProfilePageProps) {
           </div>
         ) : (
           <p className="text-xs text-zinc-400">
-            Введите код активации, чтобы открыть подписку на час, день, месяц,
-            3 месяца или год.
+            Введите код активации, чтобы открыть подписку на час, день,
+            неделю, месяц, 3 месяца или год.
           </p>
         )}
 
@@ -343,9 +349,7 @@ export function ProfilePage({ user, onLogout, onOpenAdmin }: ProfilePageProps) {
         )}
       </div>
 
-      <HistoryImportCard onImported={() => void loadData()} />
-
-      <div className="rounded-3xl border border-zinc-800 bg-zinc-900/80 p-5 space-y-4">
+      <div className="glass-card p-5 space-y-4">
         <div className="flex items-center justify-between gap-2">
           <h3 className="text-sm font-bold text-white flex items-center gap-2">
             <Gift className="w-4 h-4 text-pink-400" />
@@ -508,7 +512,7 @@ export function ProfilePage({ user, onLogout, onOpenAdmin }: ProfilePageProps) {
       </div>
 
       {profile && (
-        <div className="rounded-3xl border border-zinc-800 bg-zinc-900/80 p-5 space-y-4">
+        <div className="glass-card p-5 space-y-4">
           <div className="flex items-center justify-between gap-2">
             <h3 className="text-sm font-bold text-white flex items-center gap-2">
               <Brain className="w-4 h-4 text-indigo-400" />
@@ -552,19 +556,6 @@ export function ProfilePage({ user, onLogout, onOpenAdmin }: ProfilePageProps) {
             Статус модели: {profile.neural_model_ready ? 'Обучена' : 'Базовый режим'} • Устройство: {profile.device}
           </div>
 
-          {profile.top_criteria.length > 0 && (
-            <div>
-              <div className="text-xs font-semibold text-zinc-300 mb-1.5">Что вы цените в кино</div>
-              <div className="flex flex-wrap gap-1.5">
-                {profile.top_criteria.map((c) => (
-                  <span key={c.name} className="px-2.5 py-1 rounded-lg bg-indigo-500/15 text-indigo-300 text-xs">
-                    {c.name}
-                  </span>
-                ))}
-              </div>
-            </div>
-          )}
-
           {profile.top_directors.length > 0 && (
             <div>
               <div className="text-xs font-semibold text-zinc-300 mb-1.5">Любимые режиссеры</div>
@@ -595,7 +586,7 @@ export function ProfilePage({ user, onLogout, onOpenAdmin }: ProfilePageProps) {
 
       <FavoriteActorsCard />
 
-      <div className="rounded-3xl border border-zinc-800 bg-zinc-900/80 p-4 space-y-3">
+      <div className="glass-card p-4 space-y-3">
         <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-zinc-950 border border-zinc-800">
           <button
             type="button"
@@ -643,10 +634,6 @@ export function ProfilePage({ user, onLogout, onOpenAdmin }: ProfilePageProps) {
           <div className="space-y-2">
             {filtered.map((item) => {
               const posterUrl = getMoviePosterCandidates(item.movie)[0] ?? null
-              const allCrit = [
-                ...item.rating.liked_criteria.map((k) => ({ k, pos: true })),
-                ...item.rating.disliked_criteria.map((k) => ({ k, pos: false })),
-              ]
               return (
                 <div
                   key={item.rating.id}
@@ -671,33 +658,6 @@ export function ProfilePage({ user, onLogout, onOpenAdmin }: ProfilePageProps) {
                         {item.movie.directors.join(', ')} • КП {item.movie.kp_rating ?? '—'} / IMDb{' '}
                         {item.movie.imdb_rating ?? '—'}
                       </div>
-                      {allCrit.length > 0 && (
-                        <div className="flex flex-wrap gap-1 mt-1">
-                          {allCrit.slice(0, 4).map(({ k, pos }) => {
-                            const meta = CRITERIA_MAP[k]
-                            const label = meta
-                              ? `${meta.emoji} ${meta.label}`
-                              : k.startsWith('actor:')
-                                ? `🎭 ${k.slice(6)}`
-                                : k
-                            return (
-                              <span
-                                key={k}
-                                className={`px-1.5 py-0.5 rounded text-[10px] ${
-                                  pos
-                                    ? 'bg-emerald-500/15 text-emerald-300'
-                                    : 'bg-rose-500/15 text-rose-300'
-                                }`}
-                              >
-                                {label}
-                              </span>
-                            )
-                          })}
-                          {allCrit.length > 4 && (
-                            <span className="text-[10px] text-zinc-500">+{allCrit.length - 4}</span>
-                          )}
-                        </div>
-                      )}
                     </div>
                   </div>
 
@@ -751,6 +711,6 @@ export function ProfilePage({ user, onLogout, onOpenAdmin }: ProfilePageProps) {
           onClose={() => setEditingItem(null)}
         />
       )}
-    </div>
+    </motion.div>
   )
 }

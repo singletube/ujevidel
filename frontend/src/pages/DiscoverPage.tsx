@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { motion } from 'framer-motion'
 import { Bookmark, Check, Crown, Sparkles, SlidersHorizontal } from 'lucide-react'
 import { api, ApiError } from '../api'
 import { EditRatingModal } from '../components/EditRatingModal'
@@ -11,6 +12,8 @@ const VIBE_PRESETS = [
   'неонуар и саундтрек',
   'космос и философия',
   'психологический триллер с твистом',
+  'советская комедия',
+  'российское кино',
 ]
 
 interface DiscoverPageProps {
@@ -88,8 +91,8 @@ export function DiscoverPage({ onOpenSubscription }: DiscoverPageProps) {
             Открыть подписку
           </button>
           <p className="text-[11px] text-zinc-500">
-            Код активации вводится в профиле — на час, день, месяц, 3 месяца или
-            год.
+            Код активации вводится в профиле — на час, день, неделю, месяц,
+            3 месяца или год.
           </p>
         </div>
       </div>
@@ -97,17 +100,27 @@ export function DiscoverPage({ onOpenSubscription }: DiscoverPageProps) {
   }
 
   return (
-    <div className="max-w-3xl mx-auto px-3 pb-24 pt-3 space-y-4">
-      <div className="rounded-3xl border border-zinc-800 bg-zinc-900/80 p-4 space-y-3">
+    <motion.div
+      initial={{ opacity: 0, y: 16 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.4, ease: 'easeOut' }}
+      className="max-w-3xl mx-auto px-3 pb-24 pt-4 space-y-4"
+    >
+      <div className="glass-card p-4 sm:p-5 space-y-3">
         <div className="flex items-center justify-between">
-          <h2 className="text-base font-bold text-white flex items-center gap-2">
-            <Sparkles className="w-4 h-4 text-indigo-400" />
-            Умный подбор по вайбу и вкусу
-          </h2>
+          <div>
+            <h2 className="text-xl sm:text-2xl font-black tracking-tight text-gradient flex items-center gap-2">
+              <Sparkles className="w-5 h-5 text-indigo-300" />
+              Подбор по вайбу и вкусу
+            </h2>
+            <p className="text-xs text-zinc-400 mt-0.5">
+              Опишите настроение или попросите «советскую комедию».
+            </p>
+          </div>
           <button
             type="button"
             onClick={() => setShowFilters((v) => !v)}
-            className="p-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-300"
+            className="p-2.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-zinc-300"
             title="Фильтры"
           >
             <SlidersHorizontal className="w-4 h-4" />
@@ -126,14 +139,15 @@ export function DiscoverPage({ onOpenSubscription }: DiscoverPageProps) {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Например: осенний, мрачный, дождь..."
-            className="flex-1 rounded-xl bg-zinc-950 border border-zinc-800 px-3.5 py-2.5 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-indigo-500"
+            className="flex-1 rounded-xl bg-black/30 border border-white/10 px-3.5 py-3 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-indigo-400/70 transition"
           />
-          <button
+          <motion.button
+            whileTap={{ scale: 0.95 }}
             type="submit"
-            className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-semibold"
+            className="px-4 py-3 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 text-white text-sm font-bold shadow-lg shadow-indigo-600/25"
           >
             Подобрать
-          </button>
+          </motion.button>
         </form>
 
         <div className="flex gap-1.5 overflow-x-auto no-scrollbar pb-1">
@@ -145,7 +159,7 @@ export function DiscoverPage({ onOpenSubscription }: DiscoverPageProps) {
                 setQuery(preset)
                 void fetchRecs(preset)
               }}
-              className="shrink-0 px-2.5 py-1 rounded-full bg-zinc-950 border border-zinc-800 hover:border-indigo-500/60 text-xs text-zinc-300"
+              className="shrink-0 px-3 py-1.5 rounded-full bg-white/[0.04] border border-white/10 hover:border-indigo-400/60 hover:bg-white/[0.08] text-xs text-zinc-300 transition"
             >
               {preset}
             </button>
@@ -203,8 +217,14 @@ export function DiscoverPage({ onOpenSubscription }: DiscoverPageProps) {
             const topPct = Math.min(99, Math.max(45, Math.round(top.match_score * 100)))
             const topStatus = actionedIds[top.movie.id]
             return (
-              <div className="rounded-3xl border border-indigo-500/40 bg-gradient-to-br from-indigo-950/60 via-zinc-900 to-zinc-900 p-4 sm:p-5 space-y-3 shadow-xl shadow-indigo-950/30">
-                <div className="flex items-center justify-between gap-2">
+              <motion.div
+                initial={{ opacity: 0, y: 20 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.5, ease: 'easeOut' }}
+                className="relative overflow-hidden rounded-[2rem] border border-indigo-400/30 bg-gradient-to-br from-indigo-950/70 via-zinc-900 to-zinc-900 p-4 sm:p-5 space-y-3 shadow-2xl shadow-indigo-950/40"
+              >
+                <div className="absolute -top-24 -right-20 w-64 h-64 rounded-full bg-indigo-500/25 blur-3xl pointer-events-none" />
+                <div className="flex items-center justify-between gap-2 relative">
                   <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-indigo-500/20 border border-indigo-400/40 text-indigo-200 text-xs font-bold">
                     🏆 Самый рекомендуемый фильм для вас
                   </span>
@@ -280,20 +300,24 @@ export function DiscoverPage({ onOpenSubscription }: DiscoverPageProps) {
                     </button>
                   </div>
                 )}
-              </div>
+              </motion.div>
             )
           })()}
 
           {items.length > 1 && (
             <div className="grid sm:grid-cols-2 gap-4">
-              {items.slice(1).map((item) => {
+              {items.slice(1).map((item, idx) => {
                 const pct = Math.min(99, Math.max(45, Math.round(item.match_score * 100)))
                 const statusText = actionedIds[item.movie.id]
 
                 return (
-                  <div
+                  <motion.div
                     key={item.movie.id}
-                    className="rounded-3xl border border-zinc-800 bg-zinc-900/80 p-3.5 flex flex-col justify-between gap-3"
+                    initial={{ opacity: 0, y: 18 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={{ delay: Math.min(idx * 0.06, 0.4), duration: 0.4 }}
+                    whileHover={{ y: -4 }}
+                    className="glass-card p-3.5 flex flex-col justify-between gap-3"
                   >
                     <div className="space-y-3">
                       <MoviePosterArt movie={item.movie} />
@@ -358,7 +382,7 @@ export function DiscoverPage({ onOpenSubscription }: DiscoverPageProps) {
                         </button>
                       </div>
                     )}
-                  </div>
+                  </motion.div>
                 )
               })}
             </div>
@@ -382,6 +406,6 @@ export function DiscoverPage({ onOpenSubscription }: DiscoverPageProps) {
           onClose={() => setRatingMovie(null)}
         />
       )}
-    </div>
+    </motion.div>
   )
 }

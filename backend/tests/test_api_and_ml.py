@@ -4,6 +4,15 @@ from httpx import ASGITransport, AsyncClient
 
 from app.database import engine, init_db
 from app.main import app
+from app.models import Movie
+from app.routers.movies import _mix_deck
+from app.schemas import MovieOut
+from app.search_utils import (
+    movie_matches_country,
+    movie_matches_genre,
+    parse_search_intent,
+)
+from app.subscriptions import DAY, SUBSCRIPTION_PLANS, plan_label, plan_seconds
 from ml.models.two_tower import (
     ITEM_EMB_DIM,
     NUM_CRITERIA,
@@ -2375,3 +2384,84 @@ async def test_referral_guards_and_reward_cap():
             assert late.status_code == 409, late.text
     finally:
         settings.referral_max_rewards = old_max
+
+def _movie_out(movie_id: int, *, recommended: bool = False) -> MovieOut:
+    return MovieOut(
+        id=movie_id,
+        title_ru=f"Фильм {movie_id}",
+        title_orig=f"Movie {movie_id}",
+        release_year=2000,
+        overview="",
+        genres=["Комедия"],
+        countries=["СССР"],
+        directors=[],
+        cinematographers=[],
+        cast_members=[],
+        keywords=[],
+        recommended=recommended,
+    )
+
+
+@pytest.mark.parametrize(
+    ("query", "countries", "genres", "cleaned"),
+    [
+        ("советские комедии", ("СССР",), ("Комедия",), ""),
+        ("советское кино", ("СССР",), (), ""),
+        ("американский триллер", ("США",), ("Триллер",), ""),
+        ("российское кино про любовь", ("Россия",), ("Мелодрама",), ""),
+        ("Советник", (), (), "советник"),
+        ("Чебурашка", (), (), "чебурашка"),
+    ],
+)
+def test_parse_search_intent_country_and_genre(query, countries, genres, cleaned):
+    intent = parse_search_intent(query)
+    assert intent.countries == countries
+    assert intent.genres == genres
+    assert intent.cleaned == cleaned
+
+
+def test_movie_matches_country_and_genre_on_loaded_object():
+    movie = Movie(
+        title_ru="Ирония судьбы",
+        title_orig="Ирония судьбы",
+        release_year=1975,
+        overview="",
+        genres=["Комедия", "Мелодрама"],
+        countries=["СССР"],
+        directors=[],
+        cinematographers=[],
+        cast_members=[],
+        keywords=[],
+    )
+    assert movie_matches_country(movie, "СССР")
+    assert not movie_matches_country(movie, "США")
+    assert movie_matches_genre(movie, "Комедия")
+    assert not movie_matches_genre(movie, "Ужасы")
+
+
+def test_week_subscription_plan_is_seven_days():
+    assert "week" in SUBSCRIPTION_PLANS
+    assert plan_seconds("week") == 7 * DAY
+    assert plan_label("week") == "1 неделя"
+
+
+def test_mix_deck_puts_recommendation_every_third_slot():
+    base = [_movie_out(i) for i in range(1, 7)]
+    recs = [_movie_out(i, recommended=True) for i in (101, 102, 103)]
+
+    mixed = _mix_deck(base, recs, 9)
+
+    assert [m.id for m in mixed] == [1, 2, 101, 3, 4, 102, 5, 6, 103]
+    assert [m.recommended for m in mixed] == [
+        False, False, True, False, False, True, False, False, True
+    ]
+    assert len({m.id for m in mixed}) == len(mixed)
+
+
+def test_mix_deck_without_recommendations_still_fills_base():
+    base = [_movie_out(i) for i in range(1, 6)]
+
+    mixed = _mix_deck(base, [], 5)
+
+    assert [m.id for m in mixed] == [1, 2, 3, 4, 5]
+    assert all(not m.recommended for m in mixed)

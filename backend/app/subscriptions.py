@@ -30,6 +30,7 @@ DAY = 24 * HOUR
 SUBSCRIPTION_PLANS: dict[str, dict[str, object]] = {
     "hour": {"label": "1 час", "seconds": HOUR},
     "day": {"label": "1 день", "seconds": DAY},
+    "week": {"label": "1 неделя", "seconds": 7 * DAY},
     "month": {"label": "1 месяц", "seconds": 30 * DAY},
     "quarter": {"label": "3 месяца", "seconds": 90 * DAY},
     "year": {"label": "1 год", "seconds": 365 * DAY},

@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models import FavoriteActor, Movie, UserRating
 from app.people import display_person_name, person_key
 from app.schemas import CRITERIA_LABELS, MovieOut, RecommendationItemOut, TasteProfileOut, TasteStatItem
-from app.search_utils import extract_stems, normalize_ru
+from app.search_utils import country_condition, extract_stems, movie_matches_country, normalize_ru
 from ml.device import get_compute_device, get_device_label
 from ml.features import (
     PersonWeights,
@@ -141,6 +141,7 @@ def _movie_filter_conditions(
     min_kp: float | None = None,
     min_imdb: float | None = None,
     genre: str | None = None,
+    country: str | None = None,
     year_from: int | None = None,
     year_to: int | None = None,
     exclude_ids: set[int] | None = None,
@@ -163,6 +164,8 @@ def _movie_filter_conditions(
         conditions.append(
             func.lower(cast(Movie.genres, String)).contains(needle, autoescape=True)
         )
+    if country and country.strip():
+        conditions.append(country_condition(country.strip()))
     if year_from is not None:
         conditions.append(Movie.release_year >= year_from)
     if year_to is not None:
@@ -231,6 +234,7 @@ async def _retrieve_candidate_movies(
     min_kp: float | None = None,
     min_imdb: float | None = None,
     genre: str | None = None,
+    country: str | None = None,
     year_from: int | None = None,
     year_to: int | None = None,
 ) -> list[Movie]:
@@ -246,6 +250,7 @@ async def _retrieve_candidate_movies(
         min_kp=min_kp,
         min_imdb=min_imdb,
         genre=genre,
+        country=country,
         year_from=year_from,
         year_to=year_to,
         exclude_ids=exclude_ids,
@@ -582,6 +587,7 @@ async def recommend_for_user(
     min_kp: float | None = None,
     min_imdb: float | None = None,
     genre: str | None = None,
+    country: str | None = None,
     year_from: int | None = None,
     year_to: int | None = None,
     limit: int = 15,
@@ -638,6 +644,7 @@ async def recommend_for_user(
         min_kp=min_kp,
         min_imdb=min_imdb,
         genre=genre,
+        country=country,
         year_from=year_from,
         year_to=year_to,
     )
@@ -656,6 +663,8 @@ async def recommend_for_user(
         if min_imdb is not None and (m.imdb_rating or 0.0) < min_imdb:
             continue
         if genre and genre.strip() and genre.strip().lower() not in [g.lower() for g in (m.genres or [])]:
+            continue
+        if country and country.strip() and not movie_matches_country(m, country.strip()):
             continue
         if year_from is not None and m.release_year < year_from:
             continue

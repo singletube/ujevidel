@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { motion } from 'framer-motion'
 import { Film, Sparkles } from 'lucide-react'
 import { api, setToken } from '../api'
 import type { User } from '../types'
@@ -62,27 +63,43 @@ export function AuthScreen({ onSuccess }: AuthModalProps) {
   }
 
   return (
-    <div className="min-h-screen flex items-center justify-center p-4 bg-gradient-to-br from-zinc-950 via-zinc-900 to-indigo-950/40">
-      <div className="w-full max-w-md rounded-3xl border border-zinc-800 bg-zinc-900/80 backdrop-blur-xl p-6 sm:p-8 shadow-2xl">
+    <div className="relative min-h-screen flex items-center justify-center p-4 overflow-hidden bg-zinc-950">
+      <div className="pointer-events-none absolute inset-0" aria-hidden>
+        <div className="absolute -top-40 -left-32 w-[34rem] h-[34rem] rounded-full bg-indigo-600/25 blur-[120px] animate-aurora" />
+        <div className="absolute -bottom-40 -right-32 w-[32rem] h-[32rem] rounded-full bg-pink-600/20 blur-[130px] animate-aurora-slow" />
+        <div className="absolute top-1/3 left-1/2 w-[24rem] h-[24rem] rounded-full bg-cyan-500/10 blur-[120px]" />
+      </div>
+
+      <motion.div
+        initial={{ opacity: 0, y: 24, scale: 0.98 }}
+        animate={{ opacity: 1, y: 0, scale: 1 }}
+        transition={{ duration: 0.5, ease: 'easeOut' }}
+        className="relative w-full max-w-md rounded-[2rem] glass-card p-6 sm:p-8 shadow-2xl"
+      >
         <div className="flex items-center gap-3 mb-6">
-          <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-indigo-500 to-pink-500 flex items-center justify-center shadow-lg shadow-indigo-500/20">
-            <Film className="w-6 h-6 text-white" />
-          </div>
+          <motion.div
+            whileHover={{ rotate: -6, scale: 1.05 }}
+            className="w-14 h-14 rounded-2xl bg-gradient-to-br from-indigo-500 to-pink-500 flex items-center justify-center shadow-xl shadow-indigo-500/30"
+          >
+            <Film className="w-7 h-7 text-white" />
+          </motion.div>
           <div>
-            <h1 className="text-2xl font-bold tracking-tight text-white">УжеВидел</h1>
+            <h1 className="text-3xl font-black tracking-tight text-gradient">УжеВидел</h1>
             <p className="text-xs text-zinc-400 flex items-center gap-1">
-              <Sparkles className="w-3.5 h-3.5 text-indigo-400" />
-              Твой кинодневник, нейросеть вкуса и тимы
+              <Sparkles className="w-3.5 h-3.5 text-indigo-300" />
+              Кинодневник, нейросеть вкуса и тимы
             </p>
           </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-zinc-950/70 border border-zinc-800 mb-6">
+        <div className="grid grid-cols-2 gap-2 p-1 rounded-2xl bg-black/30 border border-white/10 mb-6">
           <button
             type="button"
             onClick={() => setMode('register')}
-            className={`py-2 text-sm font-medium rounded-lg transition ${
-              mode === 'register' ? 'bg-indigo-600 text-white' : 'text-zinc-400 hover:text-zinc-200'
+            className={`py-2.5 text-sm font-bold rounded-xl transition ${
+              mode === 'register'
+                ? 'bg-gradient-to-r from-indigo-600 to-violet-600 text-white shadow-lg shadow-indigo-600/25'
+                : 'text-zinc-400 hover:text-zinc-200'
             }`}
           >
             Регистрация
@@ -90,8 +107,10 @@ export function AuthScreen({ onSuccess }: AuthModalProps) {
           <button
             type="button"
             onClick={() => setMode('login')}
-            className={`py-2 text-sm font-medium rounded-lg transition ${
-              mode === 'login' ? 'bg-indigo-600 text-white' : 'text-zinc-400 hover:text-zinc-200'
+            className={`py-2.5 text-sm font-bold rounded-xl transition ${
+              mode === 'login'
+                ? 'bg-gradient-to-r from-indigo-600 to-violet-600 text-white shadow-lg shadow-indigo-600/25'
+                : 'text-zinc-400 hover:text-zinc-200'
             }`}
           >
             Вход
@@ -109,7 +128,7 @@ export function AuthScreen({ onSuccess }: AuthModalProps) {
               value={username}
               onChange={(e) => setUsername(e.target.value)}
               placeholder="alex_cinema"
-              className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-indigo-500"
+              className="w-full rounded-xl bg-black/30 border border-white/10 px-3.5 py-3 text-sm text-white focus:outline-none focus:border-indigo-400/70 transition"
             />
           </div>
 
@@ -122,7 +141,7 @@ export function AuthScreen({ onSuccess }: AuthModalProps) {
                   value={displayName}
                   onChange={(e) => setDisplayName(e.target.value)}
                   placeholder="Алексей"
-                  className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-indigo-500"
+                  className="w-full rounded-xl bg-black/30 border border-white/10 px-3.5 py-3 text-sm text-white focus:outline-none focus:border-indigo-400/70 transition"
                 />
               </div>
               <div>
@@ -133,7 +152,7 @@ export function AuthScreen({ onSuccess }: AuthModalProps) {
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="alex@example.com"
-                  className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-indigo-500"
+                  className="w-full rounded-xl bg-black/30 border border-white/10 px-3.5 py-3 text-sm text-white focus:outline-none focus:border-indigo-400/70 transition"
                 />
               </div>
               <div>
@@ -146,7 +165,7 @@ export function AuthScreen({ onSuccess }: AuthModalProps) {
                   onChange={(e) => setReferralCode(e.target.value.toUpperCase())}
                   placeholder="REF-XXXXXXXX"
                   maxLength={32}
-                  className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3.5 py-2.5 text-sm text-white font-mono tracking-wide focus:outline-none focus:border-indigo-500"
+                  className="w-full rounded-xl bg-black/30 border border-white/10 px-3.5 py-3 text-sm text-white font-mono tracking-wide focus:outline-none focus:border-indigo-400/70 transition"
                 />
                 <p className="text-[10px] text-zinc-500 mt-1">
                   Бонусные дни начислятся вам и другу после первой активации
@@ -165,7 +184,7 @@ export function AuthScreen({ onSuccess }: AuthModalProps) {
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="Минимум 6 символов"
-              className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-indigo-500"
+              className="w-full rounded-xl bg-black/30 border border-white/10 px-3.5 py-3 text-sm text-white focus:outline-none focus:border-indigo-400/70 transition"
             />
           </div>
 
@@ -187,7 +206,7 @@ export function AuthScreen({ onSuccess }: AuthModalProps) {
                 : 'Войти'}
           </button>
         </form>
-      </div>
+      </motion.div>
     </div>
   )
 }

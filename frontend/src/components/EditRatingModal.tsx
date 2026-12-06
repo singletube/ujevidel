@@ -3,7 +3,6 @@ import { motion } from 'framer-motion'
 import { Check, ThumbsDown, ThumbsUp, Trash2, X } from 'lucide-react'
 import { api } from '../api'
 import type { Movie, UserRating } from '../types'
-import { CriteriaPicker } from './CriteriaPicker'
 import { getMoviePosterCandidates } from './MoviePosterArt'
 
 interface EditRatingModalProps {
@@ -28,33 +27,8 @@ export function EditRatingModal({
     initialRating?.quick_verdict ?? null
   )
   const [score, setScore] = useState<number | null>(initialRating?.score ?? null)
-  const [likedCriteria, setLikedCriteria] = useState<string[]>(
-    initialRating?.liked_criteria ?? []
-  )
-  const [dislikedCriteria, setDislikedCriteria] = useState<string[]>(
-    initialRating?.disliked_criteria ?? []
-  )
-  const [criteriaTab, setCriteriaTab] = useState<'liked' | 'disliked'>(
-    (initialRating?.score ?? 10) < 6 || initialRating?.quick_verdict === 'dislike'
-      ? 'disliked'
-      : 'liked'
-  )
   const [saving, setSaving] = useState(false)
   const posterUrl = getMoviePosterCandidates(movie)[0] ?? null
-
-  const toggleCriterion = (key: string) => {
-    if (criteriaTab === 'liked') {
-      setLikedCriteria((prev) =>
-        prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]
-      )
-      setDislikedCriteria((prev) => prev.filter((k) => k !== key))
-    } else {
-      setDislikedCriteria((prev) =>
-        prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]
-      )
-      setLikedCriteria((prev) => prev.filter((k) => k !== key))
-    }
-  }
 
   const handleSave = async () => {
     setSaving(true)
@@ -64,8 +38,6 @@ export function EditRatingModal({
         quick_verdict: status === 'watched' ? quickVerdict : null,
         score: status === 'watched' ? score : null,
         clear_score: status === 'watched' && score === null,
-        liked_criteria: status === 'watched' ? likedCriteria : [],
-        disliked_criteria: status === 'watched' ? dislikedCriteria : [],
       })
       onSaved(res.rating)
     } finally {
@@ -214,18 +186,6 @@ export function EditRatingModal({
                     })}
                   </div>
                 </div>
-              </div>
-
-              {/* Критерии: компактные аспекты + актеры */}
-              <div className="pt-2 border-t border-zinc-800">
-                <CriteriaPicker
-                  liked={likedCriteria}
-                  disliked={dislikedCriteria}
-                  active={criteriaTab}
-                  onActiveChange={setCriteriaTab}
-                  onToggle={toggleCriterion}
-                  actors={movie.cast_members}
-                />
               </div>
             </>
           )}

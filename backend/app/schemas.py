@@ -314,6 +314,8 @@ class MovieOut(BaseModel):
     kp_rating: float | None = None
     kp_votes: int | None = None
     criteria_profile: dict[str, float] = Field(default_factory=dict)
+    # True, если фильм подмешан в колоду как рекомендация нейросети.
+    recommended: bool = False
 
     model_config = {"from_attributes": True}
 

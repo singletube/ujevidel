@@ -5,6 +5,7 @@ from app.auth import get_current_user, require_active_subscription
 from app.database import get_db
 from app.models import User
 from app.schemas import RecommendationItemOut, TasteProfileOut
+from app.search_utils import parse_search_intent
 from ml.recommender import (
     _load_trained_model,
     build_taste_profile,
@@ -29,13 +30,22 @@ async def get_personal_recommendations(
     current_user: User = Depends(require_active_subscription),
     db: AsyncSession = Depends(get_db),
 ):
+    # «советские комедии», «американский триллер» и т.п.: страна и жанр
+    # становятся жёсткими фильтрами, а в вайб-запрос уходит только атмосфера.
+    intent = parse_search_intent(q)
+    resolved_genre = genre
+    if not resolved_genre and intent.genres:
+        resolved_genre = intent.genres[0]
+    resolved_country = intent.countries[0] if intent.countries else None
+
     return await recommend_for_user(
         db=db,
         user_id=current_user.id,
-        vibe_query=q,
+        vibe_query=intent.cleaned or q,
         min_kp=min_kp,
         min_imdb=min_imdb,
-        genre=genre,
+        genre=resolved_genre,
+        country=resolved_country,
         year_from=year_from,
         year_to=year_to,
         limit=limit,
