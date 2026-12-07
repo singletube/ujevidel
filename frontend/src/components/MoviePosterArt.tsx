@@ -24,9 +24,11 @@ export function getMoviePosterCandidates(movie: Movie): string[] {
 export function MoviePosterArt({
   movie,
   large = false,
+  posterOnly = false,
 }: {
   movie: Movie
   large?: boolean
+  posterOnly?: boolean
 }) {
   const bg = GRADIENTS[movie.id % GRADIENTS.length]
   const candidates = getMoviePosterCandidates(movie)
@@ -38,6 +40,27 @@ export function MoviePosterArt({
 
   const activeUrl = candidates[urlIdx] ?? null
   const rating = movie.kp_rating ?? movie.imdb_rating
+
+  if (posterOnly) {
+    return (
+      <div
+        className={`relative w-full max-w-[260px] mx-auto rounded-2xl overflow-hidden bg-gradient-to-br ${bg} border border-white/10 shadow-2xl shadow-black/50 aspect-[2/3] flex items-center justify-center`}
+      >
+        {activeUrl ? (
+          <img
+            src={activeUrl}
+            alt={movie.title_ru}
+            referrerPolicy="no-referrer"
+            loading="lazy"
+            onError={() => setUrlIdx((i) => i + 1)}
+            className="w-full h-full object-cover"
+          />
+        ) : (
+          <Film className="w-14 h-14 text-zinc-500" />
+        )}
+      </div>
+    )
+  }
 
   return (
     <div

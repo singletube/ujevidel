@@ -23,6 +23,7 @@ class PersonWeights:
     cinematographers: dict[str, float] = field(default_factory=dict)
     actors: dict[str, float] = field(default_factory=dict)
     genres: dict[str, float] = field(default_factory=dict)
+    countries: dict[str, float] = field(default_factory=dict)
     criteria: dict[str, float] = field(default_factory=dict)
 
 
@@ -117,6 +118,7 @@ def _person_weights_from_events(
     cinematographers: dict[str, float] = defaultdict(float)
     actors: dict[str, float] = defaultdict(float)
     genres: dict[str, float] = defaultdict(float)
+    countries: dict[str, float] = defaultdict(float)
     criteria: dict[str, float] = defaultdict(float)
 
     for movie, sig, liked_c, disliked_c in events:
@@ -145,6 +147,10 @@ def _person_weights_from_events(
             actors[person_key(a)] += sig * act_boost
         for g in movie.genres or []:
             genres[g] += sig
+        # Страна производства — устойчивый вкусовой сигнал: советское кино,
+        # американские блокбастеры и корейские триллеры нравятся разной аудитории.
+        for c in movie.countries or []:
+            countries[c] += sig
 
         for c in liked_c:
             if c.startswith("actor:"):
@@ -162,6 +168,7 @@ def _person_weights_from_events(
         cinematographers=dict(cinematographers),
         actors=dict(actors),
         genres=dict(genres),
+        countries=dict(countries),
         criteria=dict(criteria),
     )
 
@@ -238,6 +245,14 @@ def heuristic_taste_score(
         elif gw < -0.5:
             genre_bonus -= 0.08
 
+    country_bonus = 0.0
+    for c in movie.countries or []:
+        cw = weights.countries.get(c, 0.0)
+        if cw > 0.4:
+            country_bonus += 0.04
+        elif cw < -0.6:
+            country_bonus -= 0.06
+
     crit_bonus = 0.0
     profile = movie.criteria_profile or {}
     for key, value in weights.criteria.items():
@@ -245,7 +260,7 @@ def heuristic_taste_score(
             crit_bonus += 0.05
 
     score = 0.42 * neural_score + 0.28 * movie_quality(movie) + min(
-        0.35, person_bonus + genre_bonus + crit_bonus
+        0.35, person_bonus + genre_bonus + country_bonus + crit_bonus
     )
     return clip01(score)
 

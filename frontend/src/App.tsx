@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
-import { Compass, Film, Heart, Layers, Sparkles, User as UserIcon, Users } from 'lucide-react'
+import { Compass, Dices, Film, Heart, Layers, Sparkles, User as UserIcon, Users } from 'lucide-react'
 import { api, getToken, setToken } from './api'
 import { AuthScreen } from './components/AuthScreen'
 import { JoinTeamScreen } from './components/JoinTeamScreen'
@@ -9,11 +9,12 @@ import { AdminPage } from './pages/AdminPage'
 import { DiscoverPage } from './pages/DiscoverPage'
 import { PairPage } from './pages/PairPage'
 import { ProfilePage } from './pages/ProfilePage'
+import { SlotMachinePage } from './pages/SlotMachinePage'
 import { SwipeDeckPage } from './pages/SwipeDeckPage'
 import { TeamPage } from './pages/TeamPage'
 import type { User } from './types'
 
-type Tab = 'swipe' | 'discover' | 'team' | 'pair' | 'profile'
+type Tab = 'swipe' | 'roulette' | 'discover' | 'team' | 'pair' | 'profile'
 
 function readInviteCode(): string | null {
   const raw = new URLSearchParams(window.location.search).get('join')
@@ -238,6 +239,7 @@ export function App() {
 
   const navItems: { id: Tab; label: string; icon: typeof Layers }[] = [
     { id: 'swipe', label: 'Оценить', icon: Layers },
+    { id: 'roulette', label: 'Рулетка', icon: Dices },
     { id: 'discover', label: 'Подобрать', icon: Compass },
     { id: 'team', label: 'Братва', icon: Users },
     { id: 'pair', label: 'Пара', icon: Heart },
@@ -302,6 +304,7 @@ export function App() {
             transition={{ duration: 0.28, ease: 'easeOut' }}
           >
             {tab === 'swipe' && <SwipeDeckPage />}
+            {tab === 'roulette' && <SlotMachinePage />}
             {tab === 'discover' && (
               <DiscoverPage onOpenSubscription={() => setTab('profile')} />
             )}
@@ -343,7 +346,7 @@ export function App() {
 
       {/* Нижняя мобильная навигация для PWA */}
       <nav className="sm:hidden fixed bottom-0 inset-x-0 z-30 border-t border-white/10 bg-zinc-950/85 backdrop-blur-2xl">
-        <div className="grid grid-cols-5 h-16">
+        <div className="grid grid-cols-6 h-16">
           {navItems.map((item) => {
             const Icon = item.icon
             const active = tab === item.id

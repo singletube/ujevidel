@@ -327,6 +327,13 @@ class MovieOut(BaseModel):
         return self
 
 
+class SlotMachineOut(BaseModel):
+    genre: str
+    year: int
+    country: str
+    movie: MovieOut
+
+
 class UserRatingOut(BaseModel):
     id: int
     movie_id: int

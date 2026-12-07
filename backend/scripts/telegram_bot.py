@@ -11,9 +11,13 @@ Telegram-бот «УжеВидел».
 что и API, но аккаунты у бота собственные: каждый чат — отдельный
 пользователь со своими оценками, вкусом и подпиской. Привязки к сайту нет.
 
-Команды:
-    /start — краткое знакомство;
-    /recommend [вайб] — персональные рекомендации (нужна подписка);
+Основное управление — кнопки. Бот присылает карточку фильма с постером,
+названием, рейтингами, жанрами, режиссёром, актёрами и описанием. Под
+карточкой — «Нравится», «Не зашло», «Оценить цифрами», «Позже»,
+«Не видел» и «Дальше». Команды оставлены для совместимости:
+
+    /start — знакомство и меню;
+    /recommend [вайб] — персональная рекомендация (нужна подписка);
     /random — случайный неоценённый фильм (бесплатно);
     /rate 8 Название — поставить оценку 1–10;
     /status — оценки и подписка;
@@ -67,23 +71,45 @@ def _redact(text: str) -> str:
 
 
 COMMANDS = [
+    {"command": "start", "description": "Меню и знакомство"},
     {"command": "random", "description": "Случайный фильм"},
     {"command": "recommend", "description": "Подборка по вкусу (подписка)"},
-    {"command": "rate", "description": "Оценить: /rate 8 Название"},
     {"command": "status", "description": "Оценки и подписка"},
     {"command": "subscribe", "description": "Активировать код подписки"},
     {"command": "help", "description": "Справка"},
 ]
 
+MENU_RANDOM = "🎬 Оценивать"
+MENU_RECOMMEND = "✨ Рекомендации"
+MENU_STATUS = "📊 Статус"
+MENU_SUBSCRIBE = "💳 Подписка"
+MENU_HELP = "❓ Помощь"
+
+MAIN_MENU = {
+    "keyboard": [
+        [{"text": MENU_RANDOM}, {"text": MENU_RECOMMEND}],
+        [{"text": MENU_STATUS}, {"text": MENU_SUBSCRIBE}],
+        [{"text": MENU_HELP}],
+    ],
+    "resize_keyboard": True,
+    "is_persistent": True,
+}
+
+# Очередь рекомендаций и режим текущей карточки — на процесс бота. Если бот
+# перезапустится, пользователь просто получит следующую случайную карточку.
+RECO_QUEUES: dict[int, list[tuple[int, list[str]]]] = {}
+CARD_MODES: dict[int, str] = {}
+
 HELP_TEXT = (
     "<b>Что умеет бот</b>\n\n"
-    "/random — случайный фильм, который вы ещё не оценивали. Бесплатно.\n"
-    "/rate 8 Название — поставить оценку от 1 до 10.\n"
-    "/recommend [вайб] — персональная подборка. Можно добавить настроение: "
-    "<code>/recommend мрачный осенний</code>. Нужна подписка.\n"
-    "/status — сколько оценок и что с подпиской.\n"
-    "/subscribe UJ-XXXX-XXXX-XXXX — активировать код подписки.\n"
-    "/help — эта справка.\n\n"
+    f"{MENU_RANDOM} — карточка фильма с постером, рейтингами и описанием. "
+    "Ставьте лайк/дизлайк или переключайтесь на оценку цифрами.\n"
+    f"{MENU_RECOMMEND} — персональная подборка по вкусу. Нужна подписка.\n"
+    f"{MENU_STATUS} — сколько оценок и что с подпиской.\n"
+    f"{MENU_SUBSCRIBE} — активация кода подписки.\n"
+    f"{MENU_HELP} — эта справка.\n\n"
+    "Можно и командами: /random, /recommend, /rate 8 Название, /status, "
+    "/subscribe UJ-XXXX-XXXX-XXXX.\n\n"
     "У бота отдельный аккаунт: оценки, вкус и подписка хранятся здесь и не "
     "связаны с сайтом. Чтобы подбор стал точным, оцените 5–10 фильмов."
 )
@@ -144,8 +170,8 @@ def _format_subscription(user: User) -> str:
         left = _format_remaining(remaining_seconds(user.subscription_until))
         return f"Подписка активна до <b>{until}</b> (осталось {left})."
     return (
-        "Подписка не активна. /recommend работает по коду активации: "
-        "<code>/subscribe UJ-XXXX-XXXX-XXXX</code>."
+        "Подписка не активна. Персональный подбор работает по коду активации: "
+        f"нажмите «{MENU_SUBSCRIBE}»."
     )
 
 
@@ -185,12 +211,261 @@ def _format_movie(
     return "\n".join(lines)
 
 
-def _format_recommendations(items: list) -> str:
-    blocks = [
-        _format_movie(item.movie, index=index, reasons=item.reasons)
-        for index, item in enumerate(items, start=1)
+def _poster_url(movie: Movie) -> str | None:
+    """Постер из базы, иначе публичный fallback Кинопоиска по kp_id."""
+    if movie.poster_url:
+        return movie.poster_url
+    if movie.kp_id:
+        return (
+            "https://kinopoiskapiunofficial.tech/images/posters/kp/"
+            f"{movie.kp_id}.jpg"
+        )
+    return None
+
+
+def _assemble_caption(
+    movie: Movie,
+    reasons: list[str] | None,
+    overview_limit: int,
+) -> str:
+    title = html.escape(_movie_title(movie))
+    lines = [f"<b>{title}</b> ({movie.release_year})"]
+
+    original = (movie.title_orig or "").strip()
+    if original and original != (movie.title_ru or "").strip():
+        lines.append(f"<i>{html.escape(original)}</i>")
+
+    facts: list[str] = []
+    if movie.kp_rating:
+        facts.append(f"КП {movie.kp_rating:.1f}")
+    if movie.imdb_rating:
+        facts.append(f"IMDb {movie.imdb_rating:.1f}")
+    if movie.runtime_minutes:
+        facts.append(f"{movie.runtime_minutes} мин")
+    if facts:
+        lines.append(" · ".join(facts))
+
+    countries = ", ".join((movie.countries or [])[:3])
+    if countries:
+        lines.append(html.escape(countries))
+
+    genres = ", ".join((movie.genres or [])[:3])
+    if genres:
+        lines.append(html.escape(genres))
+
+    directors = ", ".join((movie.directors or [])[:2])
+    if directors:
+        lines.append(f"🎬 Режиссёр: {html.escape(directors)}")
+
+    cinematographers = ", ".join((movie.cinematographers or [])[:2])
+    if cinematographers:
+        lines.append(f"🎥 Оператор: {html.escape(cinematographers)}")
+
+    cast = ", ".join((movie.cast_members or [])[:4])
+    if cast:
+        lines.append(f"🎭 В ролях: {html.escape(cast)}")
+
+    overview = (movie.overview or "").strip()
+    if overview and overview_limit > 0:
+        if len(overview) > overview_limit:
+            overview = overview[: overview_limit - 1].rstrip() + "…"
+        lines.append("")
+        lines.append(html.escape(overview))
+
+    if reasons:
+        lines.append("")
+        lines.append("<b>Почему вам:</b>")
+        lines.extend(f"• {html.escape(reason)}" for reason in reasons[:2])
+
+    return "\n".join(lines)
+
+
+def _format_movie_caption(
+    movie: Movie, reasons: list[str] | None = None
+) -> str:
+    """Подпись к фото: почти всё, что есть в карточке на сайте."""
+    for limit in (420, 280, 160, 0):
+        caption = _assemble_caption(movie, reasons, limit)
+        if len(caption) <= 1000:
+            return caption
+    # Совсем крайний случай: короткая карточка без длинных полей.
+    return _assemble_caption(movie, None, 0)[:1000]
+
+
+def _card_keyboard(movie_id: int) -> dict:
+    return {
+        "inline_keyboard": [
+            [
+                {"text": "👍 Нравится", "callback_data": f"v:{movie_id}:like"},
+                {"text": "👎 Не зашло", "callback_data": f"v:{movie_id}:dislike"},
+            ],
+            [
+                {
+                    "text": "🔢 Оценить цифрами",
+                    "callback_data": f"n:{movie_id}",
+                }
+            ],
+            [
+                {
+                    "text": "🕒 Позже",
+                    "callback_data": f"s:{movie_id}:watchlist",
+                },
+                {
+                    "text": "🙈 Не видел",
+                    "callback_data": f"s:{movie_id}:not_watched",
+                },
+            ],
+            [{"text": "⏭ Дальше", "callback_data": "next"}],
+        ]
+    }
+
+
+def _numeric_keyboard(movie_id: int) -> dict:
+    rows = [
+        [
+            {"text": str(n), "callback_data": f"sc:{movie_id}:{n}"}
+            for n in range(start, start + 5)
+        ]
+        for start in (1, 6)
     ]
-    return "\n\n".join(blocks)
+    rows.append(
+        [{"text": "↩️ Назад", "callback_data": f"c:{movie_id}"}]
+    )
+    return {"inline_keyboard": rows}
+
+
+async def _send_movie_card(
+    api: TelegramAPI,
+    chat_id: int,
+    movie: Movie,
+    *,
+    reasons: list[str] | None = None,
+    mode: str = "random",
+) -> None:
+    """Отправляет карточку фильма с кнопками; при сбое фото — текстом."""
+    CARD_MODES[chat_id] = mode
+    caption = _format_movie_caption(movie, reasons)
+    keyboard = _card_keyboard(movie.id)
+    poster = _poster_url(movie)
+    if poster:
+        try:
+            await api.send_photo(
+                chat_id, poster, caption=caption, reply_markup=keyboard
+            )
+            return
+        except TelegramAPIError as exc:
+            logger.warning(
+                "sendPhoto не удался, отправляю текстом: %s",
+                _redact(str(exc)),
+            )
+    await api.send_message(chat_id, caption, reply_markup=keyboard)
+
+
+async def _random_movie_for(db: AsyncSession, user_id: int) -> Movie | None:
+    rated = select(UserRating.movie_id).where(UserRating.user_id == user_id)
+    return (
+        await db.execute(
+            select(Movie)
+            .where(Movie.id.notin_(rated))
+            .order_by(func.random())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+
+
+async def _send_next_movie(
+    api: TelegramAPI,
+    chat_id: int,
+    telegram_id: int,
+    sender: dict,
+    *,
+    force_random: bool = False,
+) -> None:
+    if not force_random and CARD_MODES.get(chat_id) == "reco":
+        queue = RECO_QUEUES.get(chat_id) or []
+        while queue:
+            movie_id, reasons = queue.pop(0)
+            async with AsyncSessionLocal() as db:
+                movie = await db.get(Movie, movie_id)
+            if movie is not None:
+                await _send_movie_card(
+                    api,
+                    chat_id,
+                    movie,
+                    reasons=reasons,
+                    mode="reco",
+                )
+                return
+        CARD_MODES.pop(chat_id, None)
+
+    user = await _ensure_account(telegram_id, sender)
+    async with AsyncSessionLocal() as db:
+        movie = await _random_movie_for(db, user.id)
+
+    if movie is None:
+        await _send(
+            api,
+            chat_id,
+            "В базе не осталось фильмов, которые вы ещё не оценивали. "
+            f"Загляните в {MENU_RECOMMEND} — там подборка по вкусу.",
+        )
+        return
+
+    await _send_movie_card(api, chat_id, movie, mode="random")
+
+
+async def _upsert_rating(
+    db: AsyncSession,
+    user: User,
+    movie: Movie,
+    *,
+    status: str = "watched",
+    quick_verdict: str | None = None,
+    score: float | None = None,
+) -> int:
+    """Создаёт или обновляет оценку и возвращает общее число оценок."""
+    rating = (
+        await db.execute(
+            select(UserRating).where(
+                UserRating.user_id == user.id,
+                UserRating.movie_id == movie.id,
+            )
+        )
+    ).scalar_one_or_none()
+
+    if rating is None:
+        rating = UserRating(
+            user_id=user.id,
+            movie_id=movie.id,
+            liked_criteria=[],
+            disliked_criteria=[],
+        )
+        db.add(rating)
+
+    rating.status = status
+    rating.quick_verdict = quick_verdict
+    rating.score = score
+    await db.commit()
+    return await _ratings_count(db, user.id)
+
+
+def _rating_answer(
+    movie: Movie,
+    *,
+    score: float | None = None,
+    verdict: str | None = None,
+    status: str = "watched",
+) -> str:
+    title = html.escape(_movie_title(movie))
+    if status == "watchlist":
+        return f"🕒 «{title}» добавлен в «Буду смотреть»"
+    if status == "not_watched":
+        return f"🙈 Отмечено: ещё не смотрел «{title}»"
+    if score is not None:
+        return f"✅ {score:g}/10 — записали"
+    if verdict == "like":
+        return "👍 Записали: понравился"
+    return "👎 Записали: не зашло"
 
 
 def _chunks(text: str) -> list[str]:
@@ -248,9 +523,17 @@ async def _ratings_count(db: AsyncSession, user_id: int) -> int:
 def _not_subscribed_text() -> str:
     return (
         "Персональный подбор доступен по активной подписке.\n\n"
-        "Активируйте код: <code>/subscribe UJ-XXXX-XXXX-XXXX</code>. "
-        "Код выдаёт администратор сервиса."
+        "Нажмите «Ввести код» и отправьте код вида "
+        "<code>UJ-XXXX-XXXX-XXXX</code>. Код выдаёт администратор сервиса."
     )
+
+
+def _subscribe_prompt() -> dict:
+    return {
+        "inline_keyboard": [
+            [{"text": "🔑 Ввести код", "callback_data": "sub:enter"}]
+        ]
+    }
 
 
 async def _handle_start(
@@ -264,19 +547,20 @@ async def _handle_start(
         ratings = await _ratings_count(db, user.id)
 
     hint = (
-        "Начните с /random — я покажу фильм, который вы ещё не оценивали."
+        f"Начните с кнопки «{MENU_RANDOM}» — я пришлю карточку фильма."
         if ratings == 0
-        else "Продолжайте оценивать — и /recommend станет точнее."
+        else f"Продолжайте оценивать — кнопка «{MENU_RECOMMEND}» станет точнее."
     )
-    await _send(
-        api,
+    await api.send_message(
         chat_id,
         f"Привет, <b>{html.escape(user.display_name)}</b>! "
         "Это «УжеВидел» — личный подбор фильмов.\n\n"
         "У вас здесь отдельный аккаунт: оценки, вкус и подписка хранятся в "
         "боте и не связаны с сайтом.\n\n"
         f"Оценок: <b>{ratings}</b>. {hint}\n\n"
-        "/help — все команды.",
+        "Управление — кнопками внизу. Можно поставить лайк/дизлайк или "
+        "переключиться на оценку цифрами.",
+        reply_markup=MAIN_MENU,
     )
 
 
@@ -290,13 +574,13 @@ async def _handle_status(api: TelegramAPI, chat_id: int, telegram_id: int) -> No
     account = html.escape(name)
     if username:
         account += f" (@{html.escape(username)})"
-    await _send(
-        api,
+    await api.send_message(
         chat_id,
         "<b>Ваш аккаунт в боте</b>\n\n"
         f"Имя: {account}\n"
         f"Оценок: <b>{ratings}</b>\n"
         f"{_format_subscription(user)}",
+        reply_markup=MAIN_MENU,
     )
 
 
@@ -306,34 +590,9 @@ async def _handle_random(
     telegram_id: int,
     sender: dict,
 ) -> None:
-    user = await _ensure_account(telegram_id, sender)
-
-    async with AsyncSessionLocal() as db:
-        rated = select(UserRating.movie_id).where(UserRating.user_id == user.id)
-        movie = (
-            await db.execute(
-                select(Movie)
-                .where(Movie.id.notin_(rated))
-                .order_by(func.random())
-                .limit(1)
-            )
-        ).scalar_one_or_none()
-
-    if movie is None:
-        await _send(
-            api,
-            chat_id,
-            "В базе не осталось фильмов, которые вы ещё не оценивали. "
-            "Загляните в /recommend — там подборка по вкусу.",
-        )
-        return
-
-    await _send(
-        api,
-        chat_id,
-        "Случайный фильм на вечер:\n\n"
-        + _format_movie(movie)
-        + f"\n\nОценить: <code>/rate 8 {html.escape(_movie_title(movie))}</code>",
+    RECO_QUEUES.pop(chat_id, None)
+    await _send_next_movie(
+        api, chat_id, telegram_id, sender, force_random=True
     )
 
 
@@ -357,34 +616,15 @@ async def _save_rating(
         )
 
     movie = matches[0]
-    rating = (
-        await db.execute(
-            select(UserRating).where(
-                UserRating.user_id == user.id,
-                UserRating.movie_id == movie.id,
-            )
-        )
-    ).scalar_one_or_none()
-
     verdict = "like" if score >= 6.5 else "dislike"
-    if rating is None:
-        rating = UserRating(
-            user_id=user.id,
-            movie_id=movie.id,
-            status="watched",
-            quick_verdict=verdict,
-            score=score,
-            liked_criteria=[],
-            disliked_criteria=[],
-        )
-        db.add(rating)
-    else:
-        rating.status = "watched"
-        rating.quick_verdict = verdict
-        rating.score = score
-
-    await db.commit()
-    count = await _ratings_count(db, user.id)
+    count = await _upsert_rating(
+        db,
+        user,
+        movie,
+        status="watched",
+        quick_verdict=verdict,
+        score=score,
+    )
 
     text = (
         "✅ <b>Оценка сохранена</b>\n\n"
@@ -394,7 +634,7 @@ async def _save_rating(
     )
     if count < 5:
         text += (
-            "\n\nОцените ещё несколько фильмов — /recommend станет точнее."
+            "\n\nОцените ещё несколько фильмов — рекомендации станут точнее."
         )
     return text
 
@@ -433,7 +673,11 @@ async def _handle_recommend(
         ratings = await _ratings_count(db, user.id)
 
     if not is_active(user.subscription_until):
-        await _send(api, chat_id, _not_subscribed_text())
+        await api.send_message(
+            chat_id,
+            _not_subscribed_text(),
+            reply_markup=_subscribe_prompt(),
+        )
         return
 
     await _send(api, chat_id, "Подбираю фильмы…")
@@ -455,23 +699,29 @@ async def _handle_recommend(
             api,
             chat_id,
             "Пока не удалось подобрать фильмы. Попробуйте позже или оцените "
-            "ещё несколько лент командой /rate.",
+            f"ещё несколько лент кнопкой «{MENU_RANDOM}».",
         )
         return
 
-    title = "Ваша подборка"
-    if vibe:
-        title += f" по вайбу «{html.escape(vibe)}»"
-    text = f"<b>{title}</b>\n\n" + _format_recommendations(items)
-    text += (
-        "\n\n<i>Оценить: /rate 8 Название фильма. "
-        "Чем больше оценок, тем точнее подбор.</i>"
-    )
     if ratings < 5:
-        text += (
-            "\n\n<i>Сейчас оценок мало, поэтому подборка осторожная.</i>"
+        await _send(
+            api,
+            chat_id,
+            "Оценок пока мало, поэтому подборка осторожная. "
+            "Чем больше оценок, тем точнее.",
         )
-    await _send(api, chat_id, text)
+
+    first = items[0]
+    RECO_QUEUES[chat_id] = [
+        (item.movie.id, list(item.reasons or [])) for item in items[1:]
+    ]
+    await _send_movie_card(
+        api,
+        chat_id,
+        first.movie,
+        reasons=list(first.reasons or []),
+        mode="reco",
+    )
 
 
 async def _handle_subscribe(
@@ -482,10 +732,14 @@ async def _handle_subscribe(
 ) -> None:
     code = args.strip()
     if not code:
-        await _send(
-            api,
+        await api.send_message(
             chat_id,
-            "Введите код активации: <code>/subscribe UJ-XXXX-XXXX-XXXX</code>",
+            "Отправьте код подписки одним сообщением: "
+            "<code>UJ-XXXX-XXXX-XXXX</code>",
+            reply_markup={
+                "force_reply": True,
+                "input_field_placeholder": "UJ-XXXX-XXXX-XXXX",
+            },
         )
         return
 
@@ -541,16 +795,223 @@ async def _handle_subscribe(
         )
         left = _format_remaining(remaining_seconds(until))
 
-    await _send(
-        api,
+    await api.send_message(
         chat_id,
         "✅ <b>Подписка активирована</b>\n\n"
         f"Действует до <b>{until_text}</b> (осталось {left}).\n\n"
-        "Теперь доступна команда /recommend.",
+        f"Теперь доступна кнопка «{MENU_RECOMMEND}».",
+        reply_markup=MAIN_MENU,
     )
 
 
+def _looks_like_subscription_code(text: str) -> bool:
+    value = (text or "").strip().upper()
+    return value.startswith("UJ") and len(value) >= 8
+
+
+async def _delete_card(
+    api: TelegramAPI, chat_id: int, message_id: int | None
+) -> None:
+    if not isinstance(message_id, int):
+        return
+    try:
+        await api.delete_message(chat_id, message_id)
+    except (TelegramAPIError, httpx.HTTPError):
+        # Старое сообщение могло быть уже удалено или доступно только на чтение.
+        logger.debug("Не удалось удалить карточку %s", message_id)
+
+
+async def _handle_menu_text(
+    api: TelegramAPI,
+    chat_id: int,
+    telegram_id: int,
+    sender: dict,
+    text: str,
+) -> bool:
+    """Обрабатывает кнопки главного меню. True — текст был командой меню."""
+    value = (text or "").strip()
+    if value in (MENU_RANDOM, "Оценивать", "Случайный фильм"):
+        await _handle_random(api, chat_id, telegram_id, sender)
+        return True
+    if value in (MENU_RECOMMEND, "Рекомендации", "Подборка"):
+        await _handle_recommend(api, chat_id, telegram_id, "")
+        return True
+    if value in (MENU_STATUS, "Статус"):
+        await _handle_status(api, chat_id, telegram_id)
+        return True
+    if value in (MENU_SUBSCRIBE, "Подписка"):
+        async with AsyncSessionLocal() as db:
+            user = await get_or_create_account(db, telegram_id)
+            subscription = _format_subscription(user)
+        await api.send_message(
+            chat_id,
+            f"<b>Подписка</b>\n\n{subscription}",
+            reply_markup=_subscribe_prompt(),
+        )
+        return True
+    if value in (MENU_HELP, "Помощь", "Справка"):
+        await api.send_message(
+            chat_id, HELP_TEXT, reply_markup=MAIN_MENU
+        )
+        return True
+    return False
+
+
+async def _handle_callback(api: TelegramAPI, callback: dict) -> None:
+    callback_id = callback.get("id")
+    data = (callback.get("data") or "").strip()
+    sender = callback.get("from") or {}
+    telegram_id = sender.get("id")
+    message = callback.get("message") or {}
+    chat_id = (message.get("chat") or {}).get("id")
+    message_id = message.get("message_id")
+
+    if (
+        not isinstance(callback_id, str)
+        or not isinstance(chat_id, int)
+        or not isinstance(telegram_id, int)
+    ):
+        return
+
+    try:
+        await _ensure_account(telegram_id, sender)
+    except Exception:
+        logger.exception("Не удалось создать аккаунт для %s", telegram_id)
+        await api.answer_callback_query(
+            callback_id, text="Не удалось открыть аккаунт", show_alert=True
+        )
+        return
+
+    try:
+        if data == "next":
+            await api.answer_callback_query(callback_id)
+            await _delete_card(api, chat_id, message_id)
+            await _send_next_movie(api, chat_id, telegram_id, sender)
+            return
+
+        if data == "sub:enter":
+            await api.answer_callback_query(callback_id)
+            await api.send_message(
+                chat_id,
+                "Отправьте код подписки одним сообщением: "
+                "<code>UJ-XXXX-XXXX-XXXX</code>",
+                reply_markup={
+                    "force_reply": True,
+                    "input_field_placeholder": "UJ-XXXX-XXXX-XXXX",
+                },
+            )
+            return
+
+        parts = data.split(":")
+        action = parts[0] if parts else ""
+
+        if action == "n" and len(parts) >= 2:
+            movie_id = int(parts[1])
+            await api.edit_message_reply_markup(
+                chat_id,
+                message_id,
+                reply_markup=_numeric_keyboard(movie_id),
+            )
+            await api.answer_callback_query(
+                callback_id, text="Выберите оценку от 1 до 10"
+            )
+            return
+
+        if action == "c" and len(parts) >= 2:
+            movie_id = int(parts[1])
+            await api.edit_message_reply_markup(
+                chat_id,
+                message_id,
+                reply_markup=_card_keyboard(movie_id),
+            )
+            await api.answer_callback_query(callback_id, text="Оценки фильма")
+            return
+
+        if action in ("v", "sc", "s") and len(parts) >= 3:
+            movie_id = int(parts[1])
+            value = parts[2]
+
+            async with AsyncSessionLocal() as db:
+                user = await get_or_create_account(db, telegram_id)
+                movie = await db.get(Movie, movie_id)
+                if movie is None:
+                    await api.answer_callback_query(
+                        callback_id,
+                        text="Фильм не найден в базе",
+                        show_alert=True,
+                    )
+                    return
+
+                if action == "v":
+                    if value not in ("like", "dislike"):
+                        return
+                    answer = _rating_answer(movie, verdict=value)
+                    count = await _upsert_rating(
+                        db,
+                        user,
+                        movie,
+                        status="watched",
+                        quick_verdict=value,
+                        score=None,
+                    )
+                elif action == "sc":
+                    score = float(value)
+                    if not 1.0 <= score <= 10.0:
+                        return
+                    verdict = "like" if score >= 6.5 else "dislike"
+                    answer = _rating_answer(movie, score=score)
+                    count = await _upsert_rating(
+                        db,
+                        user,
+                        movie,
+                        status="watched",
+                        quick_verdict=verdict,
+                        score=score,
+                    )
+                else:
+                    if value not in ("watchlist", "not_watched"):
+                        return
+                    answer = _rating_answer(movie, status=value)
+                    count = await _upsert_rating(
+                        db,
+                        user,
+                        movie,
+                        status=value,
+                        quick_verdict=None,
+                        score=None,
+                    )
+
+            if count < 5:
+                answer += f"\nВсего оценок: {count}. Ещё пара — и подбор станет точнее."
+            await api.answer_callback_query(callback_id, text=answer)
+            await _delete_card(api, chat_id, message_id)
+            await _send_next_movie(api, chat_id, telegram_id, sender)
+            return
+
+        await api.answer_callback_query(callback_id, text="Кнопка устарела")
+    except Exception as exc:
+        logger.error(
+            "Ошибка callback %r: %s",
+            data,
+            _redact(str(exc)),
+            exc_info=not isinstance(exc, httpx.HTTPError),
+        )
+        try:
+            await api.answer_callback_query(
+                callback_id,
+                text="Не получилось. Попробуйте ещё раз.",
+                show_alert=True,
+            )
+        except Exception:
+            logger.exception("Не удалось ответить на callback")
+
+
 async def _handle_update(api: TelegramAPI, update: dict) -> None:
+    callback = update.get("callback_query")
+    if isinstance(callback, dict):
+        await _handle_callback(api, callback)
+        return
+
     message = update.get("message")
     if not isinstance(message, dict):
         return
@@ -580,7 +1041,9 @@ async def _handle_update(api: TelegramAPI, update: dict) -> None:
         if command == "start":
             await _handle_start(api, chat_id, telegram_id, sender)
         elif command == "help":
-            await _send(api, chat_id, HELP_TEXT)
+            await api.send_message(
+                chat_id, HELP_TEXT, reply_markup=MAIN_MENU
+            )
         elif command == "status":
             await _handle_status(api, chat_id, telegram_id)
         elif command == "random":
@@ -592,17 +1055,23 @@ async def _handle_update(api: TelegramAPI, update: dict) -> None:
         elif command == "subscribe":
             await _handle_subscribe(api, chat_id, telegram_id, args)
         elif command:
-            await _send(
-                api,
+            await api.send_message(
                 chat_id,
                 "Неизвестная команда. /help — список доступных.",
+                reply_markup=MAIN_MENU,
             )
+        elif text and await _handle_menu_text(
+            api, chat_id, telegram_id, sender, text
+        ):
+            return
+        elif text and _looks_like_subscription_code(text):
+            await _handle_subscribe(api, chat_id, telegram_id, text)
         else:
-            await _send(
-                api,
+            await api.send_message(
                 chat_id,
-                "Я понимаю команды. Попробуйте /random или "
-                "<code>/rate 8 Название</code>. /help — всё остальное.",
+                "Выберите действие кнопками внизу: карточка фильма, "
+                "рекомендации, статус или подписка. /help — подробнее.",
+                reply_markup=MAIN_MENU,
             )
     except Exception as exc:
         # Пользователь не должен оставаться без ответа из-за сбоя модели/БД.

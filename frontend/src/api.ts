@@ -21,6 +21,7 @@ import type {
   RecommendationItem,
   ReferralApplyResponse,
   ReferralInfo,
+  SlotMachineResult,
   SubscriptionActivateResponse,
   SubscriptionEvent,
   SubscriptionPlan,
@@ -144,6 +145,8 @@ export const api = {
     request<Movie[]>(
       `/api/movies/deck?limit=${limit}&search=${encodeURIComponent(search)}`
     ),
+
+  getSlot: () => request<SlotMachineResult>('/api/movies/slot'),
 
   getCalibrationStatus: () =>
     request<CalibrationStatus>('/api/movies/calibration/status'),

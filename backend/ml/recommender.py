@@ -480,6 +480,21 @@ def _score_movie_for_user(
     for actor in reversed(favorite_names):
         reasons.insert(0, f"Любимый актёр: {actor}")
 
+    # 0b. Страна производства: явный бонус/штраф к вкусу. Это не заменяет
+    # нейросеть, но помогает, когда пользователь стабильно любит или не любит
+    # кино определённых стран.
+    country_bonus = 0.0
+    country_names: list[str] = []
+    for country_name in movie.countries or []:
+        weight = weights.countries.get(country_name, 0.0)
+        if weight > 0.4:
+            country_bonus += 0.04
+            country_names.append(country_name)
+        elif weight < -0.6:
+            country_bonus -= 0.06
+    for country_name in reversed(country_names[:1]):
+        reasons.insert(0, f"Любимая страна: {country_name}")
+
     # 1. Качественный базис (КП + IMDb) — нужен для причин и фоллбэка.
     ext_scores = [s for s in (movie.kp_rating, movie.imdb_rating) if s is not None]
 
@@ -554,7 +569,7 @@ def _score_movie_for_user(
         if personal_score >= 0.65:
             reasons.append("Совпадает с вашим личным вкусом")
 
-    final_score = taste_score + favorite_bonus
+    final_score = taste_score + favorite_bonus + country_bonus
     if vibe_query_vec is not None:
         # Вайб — не замена вкусу, а множитель релевантности.
         final_score *= 0.55 + 0.45 * vibe_sim

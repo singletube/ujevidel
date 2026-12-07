@@ -206,6 +206,13 @@ export interface Movie {
   recommended?: boolean
 }
 
+export interface SlotMachineResult {
+  genre: string
+  year: number
+  country: string
+  movie: Movie
+}
+
 export interface UserRating {
   id: number
   movie_id: number

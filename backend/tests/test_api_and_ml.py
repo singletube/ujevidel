@@ -1932,6 +1932,20 @@ def test_telegram_api_method_names_are_camelcase(monkeypatch):
         api = TelegramAPI("token", "https://api.telegram.org")
         try:
             await api.send_message(1, "hi")
+            await api.send_message(
+                1, "hi", reply_markup={"inline_keyboard": []}
+            )
+            await api.send_photo(
+                1,
+                "https://example.com/poster.jpg",
+                caption="hi",
+                reply_markup={"inline_keyboard": []},
+            )
+            await api.edit_message_reply_markup(
+                1, 2, reply_markup={"inline_keyboard": []}
+            )
+            await api.delete_message(1, 2)
+            await api.answer_callback_query("cb-1", text="ok")
             await api.delete_webhook()
             await api.set_my_commands([])
             await api.get_updates(0)
@@ -1941,6 +1955,11 @@ def test_telegram_api_method_names_are_camelcase(monkeypatch):
     asyncio.run(run())
     assert captured == [
         "sendMessage",
+        "sendMessage",
+        "sendPhoto",
+        "editMessageReplyMarkup",
+        "deleteMessage",
+        "answerCallbackQuery",
         "deleteWebhook",
         "setMyCommands",
         "getUpdates",
@@ -1970,6 +1989,73 @@ def test_telegram_bot_parsing_and_chunks():
     assert _parse_rate_args("0 Матрица") is None
     assert _parse_rate_args("8") is None
     assert _parse_rate_args("Матрица") is None
+
+
+def test_telegram_bot_card_helpers():
+    from app.models import Movie as MovieModel
+    from scripts.telegram_bot import (
+        _card_keyboard,
+        _format_movie_caption,
+        _looks_like_subscription_code,
+        _numeric_keyboard,
+        _poster_url,
+    )
+
+    movie = MovieModel(
+        id=42,
+        title_ru="Чебурашка",
+        title_orig="Cheburashka",
+        release_year=2023,
+        overview="Очень длинное описание. " * 200,
+        genres=["Комедия", "Семейный"],
+        countries=["Россия"],
+        directors=["Дмитрий Дьяченко"],
+        cinematographers=[],
+        cast_members=["Сергей Гармаш", "Ольга Кузьмина"],
+        keywords=[],
+        poster_url=None,
+        kp_id=12345,
+        kp_rating=7.1,
+        imdb_rating=6.8,
+    )
+
+    assert _poster_url(movie) == (
+        "https://kinopoiskapiunofficial.tech/images/posters/kp/12345.jpg"
+    )
+
+    caption = _format_movie_caption(movie, ["Любимый жанр: Комедия"])
+    assert len(caption) <= 1000
+    assert "Чебурашка" in caption
+    assert "КП 7.1" in caption
+    assert "Режиссёр: Дмитрий Дьяченко" in caption
+    assert "Сергей Гармаш" in caption
+    assert "Любимый жанр" in caption
+
+    card_buttons = [
+        button
+        for row in _card_keyboard(42)["inline_keyboard"]
+        for button in row
+    ]
+    card_data = {button["callback_data"] for button in card_buttons}
+    assert "v:42:like" in card_data
+    assert "v:42:dislike" in card_data
+    assert "s:42:watchlist" in card_data
+    assert "s:42:not_watched" in card_data
+    assert "next" in card_data
+
+    numeric_buttons = [
+        button
+        for row in _numeric_keyboard(42)["inline_keyboard"]
+        for button in row
+    ]
+    numeric_data = {button["callback_data"] for button in numeric_buttons}
+    assert {f"sc:42:{n}" for n in range(1, 11)} <= numeric_data
+    assert "c:42" in numeric_data
+
+    assert _looks_like_subscription_code("UJ-1234-5678-9012")
+    assert _looks_like_subscription_code("  uj-abcdef")
+    assert not _looks_like_subscription_code("привет")
+    assert not _looks_like_subscription_code("")
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -2445,15 +2531,17 @@ def test_week_subscription_plan_is_seven_days():
     assert plan_label("week") == "1 неделя"
 
 
-def test_mix_deck_puts_recommendation_every_third_slot():
+def test_mix_deck_puts_three_recommendations_per_base_movie():
     base = [_movie_out(i) for i in range(1, 7)]
-    recs = [_movie_out(i, recommended=True) for i in (101, 102, 103)]
+    recs = [
+        _movie_out(i, recommended=True) for i in (101, 102, 103, 104, 105, 106)
+    ]
 
-    mixed = _mix_deck(base, recs, 9)
+    mixed = _mix_deck(base, recs, 8)
 
-    assert [m.id for m in mixed] == [1, 2, 101, 3, 4, 102, 5, 6, 103]
+    assert [m.id for m in mixed] == [101, 102, 103, 1, 104, 105, 106, 2]
     assert [m.recommended for m in mixed] == [
-        False, False, True, False, False, True, False, False, True
+        True, True, True, False, True, True, True, False
     ]
     assert len({m.id for m in mixed}) == len(mixed)
 
@@ -2465,3 +2553,42 @@ def test_mix_deck_without_recommendations_still_fills_base():
 
     assert [m.id for m in mixed] == [1, 2, 3, 4, 5]
     assert all(not m.recommended for m in mixed)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_slot_machine_returns_consistent_movie_and_reels():
+    """Рулетка: выпавшие жанр/год/страна должны принадлежать выпавшему фильму."""
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        tok, _ = await _register(
+            client, "test_slot_user", "slot@test.local", "Рулетчик"
+        )
+        headers = {"Authorization": f"Bearer {tok}"}
+
+        res = await client.get("/api/movies/slot", headers=headers)
+        assert res.status_code == 200, res.text
+        data = res.json()
+
+        assert {"genre", "year", "country", "movie"} <= data.keys()
+        movie = data["movie"]
+        assert data["genre"] in movie["genres"], (
+            f"Жанр {data['genre']} не входит в {movie['genres']}"
+        )
+        assert data["year"] == movie["release_year"]
+        assert data["country"] in movie["countries"], (
+            f"Страна {data['country']} не входит в {movie['countries']}"
+        )
+        assert "сериал" not in movie["title_ru"].lower()
+
+        # Оценённый фильм не должен выпадать снова.
+        rate_res = await client.post(
+            f"/api/movies/{movie['id']}/rate",
+            headers=headers,
+            json={"status": "watched", "score": 8.0},
+        )
+        assert rate_res.status_code == 200, rate_res.text
+
+        for _ in range(5):
+            again = await client.get("/api/movies/slot", headers=headers)
+            assert again.status_code == 200, again.text
+            assert again.json()["movie"]["id"] != movie["id"]

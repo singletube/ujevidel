@@ -1,3 +1,5 @@
+import random
+
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import RedirectResponse
@@ -20,6 +22,7 @@ from app.schemas import (
     MovieOut,
     RateMovieRequest,
     RateMovieResponse,
+    SlotMachineOut,
     UserRatingOut,
 )
 from app.search_utils import fuzzy_search_movies
@@ -153,8 +156,9 @@ async def get_rating_deck(
     Возвращает стопку фильмов, которые пользователь еще не оценивал и не отмечал.
     При передаче search используется умный нечеткий поиск (устойчивый к ё/е, падежам и перестановке слов),
     а при малом числе совпадений — авто-импорт из API Кинопоиска (если задан ключ).
-    В обычной колоде каждый третий фильм — рекомендация нейросети: оценивать
-    то, что система уже считает подходящим, полезнее для обучения вкуса.
+    В обычной колоде три из четырёх фильмов — рекомендации нейросети:
+    оценивать то, что система уже считает подходящим, полезнее для обучения
+    вкуса, а один слот остаётся «обычным» для разнообразия.
     """
     rated_res = await db.execute(
         select(UserRating.movie_id).where(UserRating.user_id == current_user.id)
@@ -201,7 +205,7 @@ async def get_rating_deck(
         items = await recommend_for_user(
             db,
             current_user.id,
-            limit=max(3, limit // 3 + 2),
+            limit=max(12, limit),
         )
         for item in items:
             movie = item.movie
@@ -221,14 +225,14 @@ def _mix_deck(
     recommended: list[MovieOut],
     limit: int,
 ) -> list[MovieOut]:
-    """Каждый третий слот отдаёт рекомендации, остальные — обычной колоде."""
+    """Три рекомендации на один обычный фильм: слоты 1–3, 5–7, 9–11 и т.д."""
     base_iter = iter(base)
     rec_iter = iter(recommended)
     seen: set[int] = set()
     result: list[MovieOut] = []
 
     for index in range(limit):
-        prefer_rec = (index + 1) % 3 == 0
+        prefer_rec = index % 4 != 3
         pools = (rec_iter, base_iter) if prefer_rec else (base_iter, rec_iter)
         picked: MovieOut | None = None
         for pool in pools:
@@ -245,6 +249,61 @@ def _mix_deck(
 
     return result
 
+
+
+@router.get("/slot", response_model=SlotMachineOut)
+async def spin_slot_machine(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    «Однорукий бандит»: выпадают случайные жанр, год и страна, а к ним —
+    фильм, который пользователь ещё не оценивал. Значения берутся из самого
+    фильма, поэтому результат всегда согласован.
+    """
+    rated_res = await db.execute(
+        select(UserRating.movie_id).where(UserRating.user_id == current_user.id)
+    )
+    rated_ids = set(rated_res.scalars().all())
+
+    base_filters = [
+        ~Movie.title_ru.ilike("%сериал%"),
+        Movie.id.not_in(rated_ids) if rated_ids else True,
+    ]
+    movie = (
+        await db.execute(
+            select(Movie)
+            .where(
+                *base_filters,
+                (Movie.kp_rating.is_not(None)) | (Movie.imdb_rating.is_not(None)),
+            )
+            .order_by(func.random())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if movie is None:
+        movie = (
+            await db.execute(
+                select(Movie)
+                .where(*base_filters)
+                .order_by(func.random())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+    if movie is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Не осталось фильмов для рулетки",
+        )
+
+    genres = [g for g in (movie.genres or []) if g] or ["Кино"]
+    countries = [c for c in (movie.countries or []) if c] or ["Мир"]
+    return SlotMachineOut(
+        genre=random.choice(genres),
+        year=movie.release_year,
+        country=random.choice(countries),
+        movie=MovieOut.model_validate(movie),
+    )
 
 
 class KpKeyRequest(BaseModel):

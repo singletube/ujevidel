@@ -111,18 +111,76 @@ class TelegramAPI:
             "getUpdates",
             offset=offset,
             timeout=self._poll_timeout,
-            allowed_updates=["message"],
+            allowed_updates=["message", "callback_query"],
         )
         return result or []
 
-    async def send_message(self, chat_id: int, text: str) -> None:
+    async def send_message(
+        self,
+        chat_id: int,
+        text: str,
+        *,
+        reply_markup: dict | None = None,
+    ) -> None:
+        params: dict = {
+            "chat_id": chat_id,
+            "text": text,
+            "parse_mode": "HTML",
+            "disable_web_page_preview": True,
+        }
+        if reply_markup is not None:
+            params["reply_markup"] = reply_markup
+        await self.call("sendMessage", **params)
+
+    async def send_photo(
+        self,
+        chat_id: int,
+        photo: str,
+        *,
+        caption: str | None = None,
+        reply_markup: dict | None = None,
+    ) -> None:
+        params: dict = {"chat_id": chat_id, "photo": photo}
+        if caption:
+            params["caption"] = caption
+            params["parse_mode"] = "HTML"
+        if reply_markup is not None:
+            params["reply_markup"] = reply_markup
+        await self.call("sendPhoto", **params)
+
+    async def edit_message_reply_markup(
+        self,
+        chat_id: int,
+        message_id: int,
+        *,
+        reply_markup: dict | None = None,
+    ) -> None:
         await self.call(
-            "sendMessage",
+            "editMessageReplyMarkup",
             chat_id=chat_id,
-            text=text,
-            parse_mode="HTML",
-            disable_web_page_preview=True,
+            message_id=message_id,
+            reply_markup=reply_markup or {"inline_keyboard": []},
         )
+
+    async def delete_message(self, chat_id: int, message_id: int) -> None:
+        await self.call(
+            "deleteMessage", chat_id=chat_id, message_id=message_id
+        )
+
+    async def answer_callback_query(
+        self,
+        callback_query_id: str,
+        *,
+        text: str | None = None,
+        show_alert: bool = False,
+    ) -> None:
+        params: dict = {
+            "callback_query_id": callback_query_id,
+            "show_alert": show_alert,
+        }
+        if text:
+            params["text"] = text
+        await self.call("answerCallbackQuery", **params)
 
     async def delete_webhook(self) -> None:
         # Polling и webhook взаимоисключающи. Если webhook когда-то включали,
